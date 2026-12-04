@@ -9,7 +9,7 @@ import {
   Brain,
   Globe,
   Mail,
-  Linkedin,
+  BriefcaseBusiness,
   CheckCircle2,
   Cpu,
   Layers,
@@ -114,7 +114,7 @@ export default function DeveloperPage() {
                 variant="outline"
                 className="w-full sm:w-auto border-zinc-800 bg-zinc-900/80 hover:bg-zinc-800 text-zinc-200 font-medium rounded-xl px-5 py-5 text-sm transition-all"
               >
-                <Linkedin className="w-4 h-4 mr-2 text-zinc-300 shrink-0" />
+                <BriefcaseBusiness className="w-4 h-4 mr-2 text-zinc-300 shrink-0" />
                 <span>LinkedIn</span>
               </Button>
             </a>
@@ -183,7 +183,7 @@ export default function DeveloperPage() {
                   rel="noopener noreferrer"
                   className="flex items-center justify-center md:justify-start gap-2 text-xs font-semibold text-zinc-200 bg-zinc-950/80 hover:bg-zinc-800 px-4 py-2.5 rounded-xl border border-zinc-800 hover:border-zinc-700 transition-all text-center sm:text-left"
                 >
-                  <Linkedin className="w-4 h-4 text-purple-400 shrink-0" />
+                  <BriefcaseBusiness className="w-4 h-4 text-purple-400 shrink-0" />
                   <span>LinkedIn Profile</span>
                 </a>
                 <a
@@ -297,7 +297,7 @@ export default function DeveloperPage() {
                 variant="outline"
                 className="w-full sm:w-auto border-zinc-800 bg-zinc-950/80 hover:bg-zinc-800 text-zinc-200 font-medium rounded-xl px-6 py-5 gap-2 text-xs sm:text-sm transition-all"
               >
-                <Linkedin className="w-4 h-4 text-purple-400 shrink-0" />
+                <BriefcaseBusiness className="w-4 h-4 text-purple-400 shrink-0" />
                 <span>LinkedIn Profile</span>
               </Button>
             </a>
