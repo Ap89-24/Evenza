@@ -1,39 +1,42 @@
 "use client";
 
 import { useUser } from "@clerk/clerk-react";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { useMutation } from "convex/react";
 import { api } from "../convex/_generated/api";
 
 export function useStoreUserEffect() {
   const { user, isLoaded } = useUser();
-  const [storedUserId, setStoredUserId] = useState(null);
   const storeUser = useMutation(api.users.store);
 
+  const userId = user?.id;
+  const userName = user?.fullName || user?.firstName || "Evenza User";
+  const userEmail = user?.primaryEmailAddress?.emailAddress || "";
+  const userImage = user?.imageUrl || undefined;
+
   useEffect(() => {
-    if (!isLoaded || !user?.id) {
+    if (!isLoaded || !userId) {
       return;
     }
 
     async function syncUser() {
       try {
-        const id = await storeUser({
-          clerkUserId: user.id,
-          name: user.fullName || user.firstName || "Evenza User",
-          email: user.primaryEmailAddress?.emailAddress || "",
-          profileImageUrl: user.imageUrl || undefined,
+        await storeUser({
+          clerkUserId: userId,
+          name: userName,
+          email: userEmail,
+          profileImageUrl: userImage,
         });
-        setStoredUserId(id);
       } catch (err) {
         console.warn("Could not sync user to Convex:", err);
       }
     }
 
     syncUser();
-  }, [isLoaded, user?.id, storeUser]);
+  }, [isLoaded, userId, userName, userEmail, userImage, storeUser]);
 
   return {
     isLoading: !isLoaded,
-    isAuthenticated: !!user?.id,
+    isAuthenticated: !!userId,
   };
 }

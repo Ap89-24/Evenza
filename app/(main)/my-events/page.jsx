@@ -44,7 +44,7 @@ const MyEventPage = () => {
       setCurrentPage(1);
     };
 
-    const now = Date.now();
+    const [now] = useState(() => Date.now());
     const ownedEvents = events?.filter((e) => !e.isTeamEvent) || [];
     const teamSharedEvents = events?.filter((e) => e.isTeamEvent) || [];
     const upcomingEvents = events?.filter((e) => (e.endDate || e.startDate) >= now) || [];

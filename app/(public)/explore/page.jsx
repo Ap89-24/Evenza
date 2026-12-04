@@ -29,7 +29,9 @@ const RECENT_EVENTS_PAGE_SIZE = 6;
 
 const ExplorePage = () => {
   //Fetch current user for location...
-  const plugin = useRef(Autoplay({ delay: 2000, stopOnInteraction: true }));
+  const [autoplayPlugin] = useState(() =>
+    Autoplay({ delay: 2000, stopOnInteraction: true })
+  );
   const recentSectionRef = useRef(null);
   const [recentPage, setRecentPage] = useState(1);
 
@@ -150,10 +152,11 @@ const ExplorePage = () => {
 
       {featuredEvents && featuredEvents.length > 0 && (
         <div className="section-block mb-16">
-          <Carousel plugins={[plugin.current]}
+          <Carousel
+          plugins={[autoplayPlugin]}
           className={'w-full'}
-          onMouseEnter={plugin.current.stop}
-          onMouseLeave={plugin.current.reset}
+          onMouseEnter={() => autoplayPlugin.stop()}
+          onMouseLeave={() => autoplayPlugin.reset()}
           >
             <CarouselContent>
               {featuredEvents.map((event) => (

@@ -27,10 +27,11 @@ export default function CertificateModal({
 }) {
   const [theme, setTheme] = useState("onyx"); // 'onyx' | 'emerald' | 'ivory' | 'sapphire'
   const [copied, setCopied] = useState(false);
+  const [fallbackCertId] = useState(() => `EVT-CERT-${Date.now()}`);
 
   if (!attendee || !event) return null;
 
-  const verificationId = attendee.qrCode || `EVT-CERT-${Date.now()}`;
+  const verificationId = attendee.qrCode || fallbackCertId;
   const formattedDate = event.startDate
     ? format(new Date(event.startDate), "EEEE, MMMM dd, yyyy")
     : "September 2026";

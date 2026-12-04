@@ -136,7 +136,7 @@ const MyTicketsPage = () => {
               <div className="text-7xl mb-2">🎟️</div>
               <h2 className="text-3xl font-semibold">No Ticket Found</h2>
               <p className="text-muted-foreground">
-                You haven't registered for any events yet. 🚀 Book Your Spot now
+                You haven&apos;t registered for any events yet. 🚀 Book Your Spot now
               </p>
               <Button asChild className="gap-2">
                 <Link href="/explore">

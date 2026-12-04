@@ -89,8 +89,9 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
   const [facingMode, setFacingMode] = useState("environment"); // back camera
 
   // Camera state
-  const [showScannerReady, setShowScannerReady] = useState(false);
-  const [cameraError, setCameraError] = useState(null);
+  const [readySessionKey, setReadySessionKey] = useState(null);
+  const [cameraErrorState, setCameraErrorState] = useState(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const scannerRef = useRef(null);
 
   // Manual entry state
@@ -114,6 +115,16 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
     api.registrations.checkInAttendee
   );
 
+  // Derived session key so camera readiness/errors reset automatically on state transitions without effect setState
+  const currentSessionKey = `${isOpen}-${activeTab}-${scanStep}-${facingMode}-${retryNonce}`;
+  const showScannerReady =
+    isOpen &&
+    activeTab === "scan" &&
+    scanStep === "idle" &&
+    readySessionKey === currentSessionKey;
+  const cameraError =
+    cameraErrorState?.key === currentSessionKey ? cameraErrorState.message : null;
+
   // Reset to scanning next attendee
   const handleScanNext = () => {
     setScannedResult(null);
@@ -121,10 +132,13 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
     setManualTicketCode("");
     setScanStep("idle");
     setPaymentNotes("");
+    setReadySessionKey(null);
+    setCameraErrorState(null);
+    setRetryNonce((n) => n + 1);
   };
 
-  // Safe scanner cleanup
-  const stopScanner = useCallback(async () => {
+  // Safe scanner hardware cleanup (no React setState inside so it is safe to call inside useEffect)
+  const stopScannerHardware = useCallback(async () => {
     if (scannerRef.current) {
       try {
         if (scannerRef.current.isScanning) {
@@ -136,8 +150,12 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
       }
       scannerRef.current = null;
     }
-    setShowScannerReady(false);
   }, []);
+
+  const stopScanner = useCallback(async () => {
+    await stopScannerHardware();
+    setReadySessionKey(null);
+  }, [stopScannerHardware]);
 
   // Process a detected QR code string
   const processQRCode = useCallback(
@@ -259,6 +277,7 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
   // Switch camera between environment (back) and user (front)
   const handleToggleCamera = async () => {
     await stopScanner();
+    setCameraErrorState(null);
     setFacingMode((prev) => (prev === "environment" ? "user" : "environment"));
   };
 
@@ -267,15 +286,14 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
     let isMounted = true;
 
     if (!isOpen || activeTab !== "scan" || scanStep !== "idle") {
-      stopScanner();
+      stopScannerHardware();
       return;
     }
 
+    const sessionKey = currentSessionKey;
+
     const initScanner = async () => {
       try {
-        setCameraError(null);
-        setShowScannerReady(false);
-
         // Check camera permission
         try {
           if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
@@ -286,9 +304,11 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
         } catch (permErr) {
           console.error("Camera access failed:", permErr);
           if (isMounted) {
-            setCameraError(
-              "Camera permission denied. Please allow camera access in browser settings or use manual Ticket ID entry."
-            );
+            setCameraErrorState({
+              key: sessionKey,
+              message:
+                "Camera permission denied. Please allow camera access in browser settings or use manual Ticket ID entry.",
+            });
           }
           return;
         }
@@ -331,19 +351,22 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
               processQRCode(decodedText);
             }
           },
-          (errorMessage) => {
+          () => {
             // Frame non-match, normal behavior during scanning
           }
         );
 
         if (isMounted) {
-          setShowScannerReady(true);
-          setCameraError(null);
+          setReadySessionKey(sessionKey);
+          setCameraErrorState(null);
         }
       } catch (err) {
         console.error("Scanner startup error:", err);
         if (isMounted) {
-          setCameraError(`Camera error: ${err.message || "Failed to start camera."}`);
+          setCameraErrorState({
+            key: sessionKey,
+            message: `Camera error: ${err.message || "Failed to start camera."}`,
+          });
         }
       }
     };
@@ -356,9 +379,9 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
     return () => {
       isMounted = false;
       clearTimeout(timer);
-      stopScanner();
+      stopScannerHardware();
     };
-  }, [isOpen, activeTab, scanStep, facingMode, stopScanner, processQRCode]);
+  }, [isOpen, activeTab, scanStep, facingMode, currentSessionKey, stopScannerHardware, processQRCode]);
 
   return (
     <Dialog
@@ -484,7 +507,7 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
             )}
 
             <div className="text-center text-xs text-zinc-400">
-              Point camera at attendee's digital ticket or paper QR code.
+              Point camera at attendee&apos;s digital ticket or paper QR code.
             </div>
           </div>
         )}
@@ -505,7 +528,7 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
                 <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-3" />
               </div>
               <p className="text-[11px] text-zinc-500">
-                Ticket code appears under the QR code on the attendee's ticket screen.
+                Ticket code appears under the QR code on the attendee&apos;s ticket screen.
               </p>
             </div>
 
@@ -537,10 +560,17 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
                   <AlertTriangle className="w-4 h-4" /> ALREADY CHECKED IN
                 </div>
                 <p>
-                  This attendee was already admitted at{" "}
-                  <span className="font-semibold text-white">
-                    {format(alreadyCheckedInInfo.checkedInAt || Date.now(), "p, MMM d")}
-                  </span>
+                  This attendee was already admitted{" "}
+                  {alreadyCheckedInInfo.checkedInAt ? (
+                    <>
+                      at{" "}
+                      <span className="font-semibold text-white">
+                        {format(alreadyCheckedInInfo.checkedInAt, "p, MMM d")}
+                      </span>
+                    </>
+                  ) : (
+                    "previously"
+                  )}
                   . Do not allow duplicate entry without verification.
                 </p>
               </div>
