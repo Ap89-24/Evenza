@@ -9,28 +9,24 @@ import {
 } from "@/components/ui/dialog";
 import {
   AlertTriangle,
-  ArrowRight,
   Camera,
   CheckCircle,
-  CreditCard,
   FlipHorizontal,
-  History,
+  Image as ImageIcon,
   IndianRupee,
   Keyboard,
   Loader2,
   QrCode,
   RefreshCw,
   Search,
-  User,
   UserCheck,
   Volume2,
   VolumeX,
-  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { useConvexMutation } from "@/hooks/use-convex-query";
+import { useMutation } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { toast } from "sonner";
 import { format } from "date-fns";
@@ -47,7 +43,6 @@ const playScanAudio = (type = "success") => {
     gain.connect(ctx.destination);
 
     if (type === "success") {
-      // High pitch crisp double beep
       osc.type = "sine";
       osc.frequency.setValueAtTime(880, ctx.currentTime);
       gain.gain.setValueAtTime(0.25, ctx.currentTime);
@@ -55,7 +50,6 @@ const playScanAudio = (type = "success") => {
       osc.start();
       osc.stop(ctx.currentTime + 0.15);
     } else if (type === "warning") {
-      // Lower pitch alert beep
       osc.type = "square";
       osc.frequency.setValueAtTime(320, ctx.currentTime);
       gain.gain.setValueAtTime(0.3, ctx.currentTime);
@@ -88,15 +82,18 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [facingMode, setFacingMode] = useState("environment"); // back camera
 
-  // Camera state
+  // Camera state (derived session key avoids synchronous setState inside effects)
   const [readySessionKey, setReadySessionKey] = useState(null);
   const [cameraErrorState, setCameraErrorState] = useState(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const scannerRef = useRef(null);
+  const scanLockRef = useRef(false);
 
-  // Manual entry state
+  // Manual entry & image scan state
   const [manualTicketCode, setManualTicketCode] = useState("");
   const [isSearchingManual, setIsSearchingManual] = useState(false);
+  const [isScanningFile, setIsScanningFile] = useState(false);
+  const fileInputRef = useRef(null);
 
   // Scanned / Loaded Attendee Data
   // step: 'idle' | 'scanned' | 'confirmed'
@@ -110,12 +107,9 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
   const [paymentNotes, setPaymentNotes] = useState("");
   const [isProcessingCheckIn, setIsProcessingCheckIn] = useState(false);
 
-  // Mutations
-  const { mutate: checkInAttendee } = useConvexMutation(
-    api.registrations.checkInAttendee
-  );
+  // Direct Convex mutation so errors propagate into try/catch cleanly
+  const checkInAttendee = useMutation(api.registrations.checkInAttendee);
 
-  // Derived session key so camera readiness/errors reset automatically on state transitions without effect setState
   const currentSessionKey = `${isOpen}-${activeTab}-${scanStep}-${facingMode}-${retryNonce}`;
   const showScannerReady =
     isOpen &&
@@ -124,18 +118,6 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
     readySessionKey === currentSessionKey;
   const cameraError =
     cameraErrorState?.key === currentSessionKey ? cameraErrorState.message : null;
-
-  // Reset to scanning next attendee
-  const handleScanNext = () => {
-    setScannedResult(null);
-    setAlreadyCheckedInInfo(null);
-    setManualTicketCode("");
-    setScanStep("idle");
-    setPaymentNotes("");
-    setReadySessionKey(null);
-    setCameraErrorState(null);
-    setRetryNonce((n) => n + 1);
-  };
 
   // Safe scanner hardware cleanup (no React setState inside so it is safe to call inside useEffect)
   const stopScannerHardware = useCallback(async () => {
@@ -157,25 +139,42 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
     setReadySessionKey(null);
   }, [stopScannerHardware]);
 
+  // Reset to scanning next attendee
+  const handleScanNext = () => {
+    scanLockRef.current = false;
+    setScannedResult(null);
+    setAlreadyCheckedInInfo(null);
+    setManualTicketCode("");
+    setScanStep("idle");
+    setPaymentNotes("");
+    setReadySessionKey(null);
+    setCameraErrorState(null);
+    setRetryNonce((n) => n + 1);
+  };
+
   // Process a detected QR code string
   const processQRCode = useCallback(
-    async (code, autoCheckInIfFree = true) => {
-      if (!code || !code.trim()) return;
+    async (code) => {
+      if (!code || !code.trim() || scanLockRef.current) return;
+      scanLockRef.current = true;
       const cleanCode = code.trim();
 
-      // Temporarily pause camera scanning
+      // Pause camera while processing & displaying result
       await stopScanner();
 
       try {
         setIsProcessingCheckIn(true);
 
-        // Perform check-in attempt
         const response = await checkInAttendee({
           qrCode: cleanCode,
           eventId: eventId,
           clerkUserId: userId,
-          markAsPaid: false, // Don't auto-mark paid until organizer specifies method if payment is due
+          markAsPaid: false,
         });
+
+        if (!response) {
+          throw new Error("Could not verify ticket. Please try again.");
+        }
 
         if (response.alreadyCheckedIn) {
           if (soundEnabled) playScanAudio("warning");
@@ -187,15 +186,17 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
           });
           setScannedResult(response.registration);
           setScanStep("scanned");
-          toast.warning(`Attendee was ALREADY checked in!`);
+          toast.warning("Attendee was ALREADY checked in!");
           return;
         }
 
         if (response.isCancelled) {
           if (soundEnabled) playScanAudio("warning");
           triggerHaptic("warning");
-          toast.error("This ticket was cancelled and is invalid.");
+          toast.error("This registration was cancelled and cannot be admitted.");
+          scanLockRef.current = false;
           setScanStep("idle");
+          setRetryNonce((n) => n + 1);
           return;
         }
 
@@ -204,7 +205,6 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
           setScannedResult(reg);
           setAmountToCollect(reg.amountDue || 0);
 
-          // If ticket has offline payment pending, keep on screen to collect payment
           const isPendingOfflinePay =
             reg.paymentStatus === "pay_at_venue" || reg.paymentStatus === "unpaid";
 
@@ -214,18 +214,21 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
             setScanStep("scanned");
             toast.info(`Attendee checked in! ₹${reg.amountDue} payment due at venue.`);
           } else {
-            // Free or already paid
             if (soundEnabled) playScanAudio("success");
             triggerHaptic("success");
             setScanStep("confirmed");
             toast.success(`✓ ${reg.attendeeName} checked in successfully!`);
           }
+        } else {
+          throw new Error(response.message || "Failed to check in attendee.");
         }
       } catch (err) {
         if (soundEnabled) playScanAudio("warning");
         triggerHaptic("warning");
-        toast.error(err.message || "Failed to process ticket code.");
+        toast.error(err?.message || "Failed to process ticket code.");
+        scanLockRef.current = false;
         setScanStep("idle");
+        setRetryNonce((n) => n + 1);
       } finally {
         setIsProcessingCheckIn(false);
       }
@@ -245,18 +248,21 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
         markAsPaid: true,
         amountPaid: Number(amountToCollect),
         paymentMethod: paymentMethod,
-        paymentNotes: paymentNotes || `Collected at venue gate (${paymentMethod.toUpperCase()})`,
+        paymentNotes:
+          paymentNotes || `Collected at venue gate (${paymentMethod.toUpperCase()})`,
       });
 
-      if (res.success) {
+      if (res?.success) {
         if (soundEnabled) playScanAudio("success");
         triggerHaptic("success");
         setScannedResult(res.registration);
         setScanStep("confirmed");
         toast.success(`✓ Payment of ₹${amountToCollect} recorded and attendee admitted!`);
+      } else {
+        toast.error(res?.message || "Could not record payment.");
       }
     } catch (err) {
-      toast.error(err.message || "Failed to record payment.");
+      toast.error(err?.message || "Failed to record payment.");
     } finally {
       setIsProcessingCheckIn(false);
     }
@@ -272,6 +278,31 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
     setIsSearchingManual(true);
     await processQRCode(manualTicketCode.trim());
     setIsSearchingManual(false);
+  };
+
+  // Scan QR from uploaded image file (fallback when webcam is unavailable or blocked)
+  const handleQrImageUpload = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    try {
+      setIsScanningFile(true);
+      const { Html5Qrcode } = await import("html5-qrcode");
+      const fileScanner = new Html5Qrcode("qr-file-temp-container");
+      const decodedText = await fileScanner.scanFile(file, false);
+      try {
+        fileScanner.clear();
+      } catch {
+        // ignore
+      }
+      await processQRCode(decodedText);
+    } catch (err) {
+      console.error("QR file scan error:", err);
+      toast.error("Could not detect a valid QR code in that image. Try cropping closer or use Manual Ticket ID.");
+    } finally {
+      setIsScanningFile(false);
+    }
   };
 
   // Switch camera between environment (back) and user (front)
@@ -290,28 +321,46 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
       return;
     }
 
+    scanLockRef.current = false;
     const sessionKey = currentSessionKey;
 
     const initScanner = async () => {
       try {
-        // Check camera permission
-        try {
-          if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-            await navigator.mediaDevices.getUserMedia({
-              video: { facingMode: { ideal: facingMode } },
-            });
-          }
-        } catch (permErr) {
-          console.error("Camera access failed:", permErr);
+        if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
           if (isMounted) {
             setCameraErrorState({
               key: sessionKey,
               message:
-                "Camera permission denied. Please allow camera access in browser settings or use manual Ticket ID entry.",
+                "Camera API is unavailable in this browser context. Ensure HTTPS or localhost is used, or use Manual Ticket ID entry.",
             });
           }
           return;
         }
+
+        // Pre-check camera permission with universal { video: true } and immediately stop probe stream
+        let probeStream = null;
+        try {
+          probeStream = await navigator.mediaDevices.getUserMedia({ video: true });
+        } catch (permErr) {
+          console.error("Camera access failed:", permErr);
+          const permReason =
+            typeof permErr === "string"
+              ? permErr
+              : permErr?.message || permErr?.name || "permission denied";
+          if (isMounted) {
+            setCameraErrorState({
+              key: sessionKey,
+              message: `Camera unavailable (${permReason}). Please allow camera access or switch to Manual Ticket ID.`,
+            });
+          }
+          return;
+        } finally {
+          if (probeStream) {
+            probeStream.getTracks().forEach((track) => track.stop());
+          }
+        }
+
+        if (!isMounted) return;
 
         // Dynamically import html5-qrcode
         const { Html5Qrcode } = await import("html5-qrcode");
@@ -320,41 +369,58 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
         const container = document.getElementById("qr-reader-container");
         if (!container) return;
 
-        // Cleanup any existing instance
-        if (scannerRef.current) {
-          try {
-            await scannerRef.current.stop();
-            await scannerRef.current.clear();
-          } catch {
-            // ignore
-          }
-        }
-
-        const html5QrCode = new Html5Qrcode("qr-reader-container");
-        scannerRef.current = html5QrCode;
+        await stopScannerHardware();
 
         const config = {
           fps: 15,
-          qrbox: (viewfinderWidth, viewfinderHeight) => {
-            const minEdge = Math.min(viewfinderWidth, viewfinderHeight);
-            const qrEdge = Math.floor(minEdge * 0.72);
-            return { width: Math.max(220, qrEdge), height: Math.max(220, qrEdge) };
-          },
-          aspectRatio: 1.0,
         };
 
-        await html5QrCode.start(
-          { facingMode: { ideal: facingMode } },
-          config,
-          (decodedText) => {
-            if (isMounted) {
-              processQRCode(decodedText);
-            }
-          },
-          () => {
-            // Frame non-match, normal behavior during scanning
+        const onDetected = (decodedText) => {
+          if (isMounted && !scanLockRef.current) {
+            processQRCode(decodedText);
           }
-        );
+        };
+
+        // Try explicit cameraId from getCameras() first (works reliably on desktop webcams & mobile)
+        let started = false;
+        let lastErr = null;
+        try {
+          const cameras = await Html5Qrcode.getCameras();
+          if (cameras && cameras.length > 0 && isMounted) {
+            const preferred =
+              facingMode === "environment"
+                ? cameras.find((c) => /back|rear|environment/i.test(c.label)) ||
+                  cameras[cameras.length - 1]
+                : cameras.find((c) => /front|user|face|integrated|webcam/i.test(c.label)) ||
+                  cameras[0];
+
+            const camScanner = new Html5Qrcode("qr-reader-container");
+            scannerRef.current = camScanner;
+            await camScanner.start(preferred.id, config, onDetected, () => {});
+            started = true;
+          }
+        } catch (camErr) {
+          console.warn("Camera ID start failed, falling back to facingMode:", camErr);
+          lastErr = camErr;
+          await stopScannerHardware();
+        }
+
+        // Fallback to plain string facingMode on a FRESH Html5Qrcode instance
+        if (!started && isMounted) {
+          try {
+            const fallbackScanner = new Html5Qrcode("qr-reader-container");
+            scannerRef.current = fallbackScanner;
+            await fallbackScanner.start({ facingMode }, config, onDetected, () => {});
+            started = true;
+          } catch (facingErr) {
+            lastErr = facingErr;
+            await stopScannerHardware();
+          }
+        }
+
+        if (!started) {
+          throw lastErr || new Error("Could not initialize any video input device.");
+        }
 
         if (isMounted) {
           setReadySessionKey(sessionKey);
@@ -362,16 +428,19 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
         }
       } catch (err) {
         console.error("Scanner startup error:", err);
+        const errDetail =
+          typeof err === "string"
+            ? err
+            : err?.message || err?.name || "device error";
         if (isMounted) {
           setCameraErrorState({
             key: sessionKey,
-            message: `Camera error: ${err.message || "Failed to start camera."}`,
+            message: `Unable to start camera (${errDetail}). Please retry or use Manual Ticket ID.`,
           });
         }
       }
     };
 
-    // Small delay to ensure modal DOM is mounted
     const timer = setTimeout(() => {
       initScanner();
     }, 150);
@@ -381,7 +450,15 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
       clearTimeout(timer);
       stopScannerHardware();
     };
-  }, [isOpen, activeTab, scanStep, facingMode, currentSessionKey, stopScannerHardware, processQRCode]);
+  }, [
+    isOpen,
+    activeTab,
+    scanStep,
+    facingMode,
+    currentSessionKey,
+    stopScannerHardware,
+    processQRCode,
+  ]);
 
   return (
     <Dialog
@@ -411,7 +488,11 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
                 onClick={() => setSoundEnabled(!soundEnabled)}
                 title={soundEnabled ? "Mute scan sound" : "Enable scan sound"}
               >
-                {soundEnabled ? <Volume2 className="w-4 h-4 text-emerald-400" /> : <VolumeX className="w-4 h-4" />}
+                {soundEnabled ? (
+                  <Volume2 className="w-4 h-4 text-emerald-400" />
+                ) : (
+                  <VolumeX className="w-4 h-4" />
+                )}
               </Button>
             </div>
           </div>
@@ -426,6 +507,7 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
         {scanStep === "idle" && (
           <div className="flex rounded-lg bg-zinc-900 p-1 border border-zinc-800 text-xs mt-1">
             <button
+              type="button"
               onClick={() => setActiveTab("scan")}
               className={`flex-1 py-1.5 px-3 rounded-md font-medium transition-all flex items-center justify-center gap-1.5 ${
                 activeTab === "scan"
@@ -436,6 +518,7 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
               <Camera className="w-3.5 h-3.5" /> Camera Scanner
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab("manual")}
               className={`flex-1 py-1.5 px-3 rounded-md font-medium transition-all flex items-center justify-center gap-1.5 ${
                 activeTab === "manual"
@@ -455,47 +538,80 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
               <div className="p-4 rounded-xl bg-red-950/40 border border-red-500/30 text-red-300 text-xs space-y-3 text-center">
                 <AlertTriangle className="w-8 h-8 text-red-400 mx-auto" />
                 <p>{cameraError}</p>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setActiveTab("manual")}
-                  className="bg-zinc-900 border-zinc-700 text-zinc-200 hover:bg-zinc-800 text-xs"
-                >
-                  Switch to Manual Entry
-                </Button>
+                <div className="flex flex-wrap gap-2 justify-center">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setCameraErrorState(null);
+                      setRetryNonce((n) => n + 1);
+                    }}
+                    className="bg-zinc-900 border-zinc-700 text-zinc-200 hover:bg-zinc-800 text-xs gap-1.5"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" /> Retry Camera
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={isScanningFile}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="bg-zinc-900 border-zinc-700 text-zinc-200 hover:bg-zinc-800 text-xs gap-1.5"
+                  >
+                    {isScanningFile ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <ImageIcon className="w-3.5 h-3.5" />
+                    )}
+                    Scan QR Image
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setActiveTab("manual")}
+                    className="bg-zinc-900 border-zinc-700 text-zinc-200 hover:bg-zinc-800 text-xs"
+                  >
+                    Manual Entry
+                  </Button>
+                </div>
               </div>
             ) : (
-              <div className="relative overflow-hidden rounded-xl bg-black border border-zinc-800 min-h-[300px] flex items-center justify-center">
+              <div className="relative overflow-hidden rounded-xl bg-black border border-zinc-800 min-h-[280px] flex items-center justify-center">
                 {/* HTML5 QR code video inject container */}
-                <div id="qr-reader-container" className="w-full aspect-square overflow-hidden" />
+                <div
+                  id="qr-reader-container"
+                  className="w-full overflow-hidden [&_video]:w-full [&_video]:rounded-xl"
+                />
 
                 {/* Laser animation and target box overlay when ready */}
-                {showScannerReady && (
+                {showScannerReady && !isProcessingCheckIn && (
                   <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
                     <div className="w-56 h-56 border-2 border-purple-500/60 rounded-2xl relative shadow-[0_0_20px_rgba(168,85,247,0.35)]">
-                      {/* Corner marks */}
                       <span className="absolute -top-1 -left-1 w-5 h-5 border-t-4 border-l-4 border-purple-400 rounded-tl-lg" />
                       <span className="absolute -top-1 -right-1 w-5 h-5 border-t-4 border-r-4 border-purple-400 rounded-tr-lg" />
                       <span className="absolute -bottom-1 -left-1 w-5 h-5 border-b-4 border-l-4 border-purple-400 rounded-bl-lg" />
                       <span className="absolute -bottom-1 -right-1 w-5 h-5 border-b-4 border-r-4 border-purple-400 rounded-br-lg" />
-
-                      {/* Scanning Laser Line */}
                       <div className="absolute left-2 right-2 h-0.5 bg-gradient-to-r from-transparent via-red-500 to-transparent shadow-[0_0_8px_#ef4444] animate-bounce" />
                     </div>
                   </div>
                 )}
 
-                {/* Loading indicator before camera fires */}
-                {!showScannerReady && !cameraError && (
+                {/* Loading indicator before camera fires or during verification */}
+                {(!showScannerReady || isProcessingCheckIn) && !cameraError && (
                   <div className="absolute inset-0 flex flex-col items-center justify-center bg-zinc-950/90 gap-3">
                     <Loader2 className="w-8 h-8 animate-spin text-purple-500" />
-                    <span className="text-xs text-zinc-400 font-mono">Initializing gate camera...</span>
+                    <span className="text-xs text-zinc-400 font-mono">
+                      {isProcessingCheckIn ? "Verifying ticket & updating status..." : "Initializing device camera..."}
+                    </span>
                   </div>
                 )}
 
                 {/* Camera Flip Button overlay */}
-                {showScannerReady && (
+                {showScannerReady && !isProcessingCheckIn && (
                   <button
+                    type="button"
                     onClick={handleToggleCamera}
                     className="absolute bottom-3 right-3 p-2 rounded-full bg-zinc-900/80 border border-zinc-700/80 text-zinc-200 hover:text-white backdrop-blur shadow-md"
                     title="Flip camera"
@@ -534,26 +650,43 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
 
             <Button
               type="submit"
-              disabled={isSearchingManual || !manualTicketCode.trim()}
+              disabled={isSearchingManual || isProcessingCheckIn || !manualTicketCode.trim()}
               className="w-full bg-purple-600 hover:bg-purple-700 text-white font-semibold text-xs h-10 gap-2"
             >
-              {isSearchingManual ? (
+              {isSearchingManual || isProcessingCheckIn ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" /> Verifying Ticket...
                 </>
               ) : (
                 <>
-                  <UserCheck className="w-4 h-4" /> Look Up & Check In
+                  <UserCheck className="w-4 h-4" /> Look Up &amp; Check In
                 </>
               )}
             </Button>
+
+            <div className="pt-2 border-t border-zinc-800/80 text-center">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isScanningFile}
+                onClick={() => fileInputRef.current?.click()}
+                className="w-full bg-zinc-900 border-zinc-700 text-zinc-200 hover:bg-zinc-800 text-xs gap-1.5"
+              >
+                {isScanningFile ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ImageIcon className="w-3.5 h-3.5" />
+                )}
+                Or Upload QR Code Image to Check In
+              </Button>
+            </div>
           </form>
         )}
 
         {/* ===================== VIEW 3: SCANNED ATTENDEE CARD / PAYMENT STEP ===================== */}
         {scanStep === "scanned" && scannedResult && (
           <div className="space-y-4 py-1">
-            {/* Already Checked-in Warning Banner */}
             {alreadyCheckedInInfo && (
               <div className="p-3 rounded-xl bg-red-950/60 border border-red-500/40 text-red-200 text-xs space-y-1">
                 <div className="flex items-center gap-1.5 font-bold text-red-400">
@@ -660,6 +793,7 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
                 </div>
 
                 <Button
+                  type="button"
                   onClick={handleConfirmOfflinePayment}
                   disabled={isProcessingCheckIn || Number(amountToCollect) <= 0}
                   className="w-full bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-black font-bold text-xs h-10 gap-2 shadow-lg"
@@ -669,7 +803,7 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
                   ) : (
                     <CheckCircle className="w-4 h-4 text-black" />
                   )}
-                  Collect ₹{amountToCollect} & Confirm Admission
+                  Collect ₹{amountToCollect} &amp; Confirm Payment
                 </Button>
               </div>
             ) : null}
@@ -677,6 +811,7 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
             {/* Action Buttons */}
             <div className="flex gap-2 pt-1">
               <Button
+                type="button"
                 variant="outline"
                 onClick={handleScanNext}
                 className="flex-1 bg-zinc-900 border-zinc-700 text-zinc-200 hover:bg-zinc-800 text-xs h-9"
@@ -684,6 +819,7 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
                 <RefreshCw className="w-3.5 h-3.5 mr-1.5" /> Scan Next Attendee
               </Button>
               <Button
+                type="button"
                 variant="ghost"
                 onClick={onClose}
                 className="text-zinc-400 hover:text-white text-xs h-9"
@@ -705,24 +841,31 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
               <h3 className="text-lg font-bold text-white">Check-In Successful!</h3>
               <p className="text-sm font-semibold text-emerald-400">{scannedResult.attendeeName}</p>
               <p className="text-xs text-zinc-400">
-                {scannedResult.ticketTypeName || "Standard Admission"} • {scannedResult.ticketQuantity || 1} Ticket(s)
+                {scannedResult.ticketTypeName || "Standard Admission"} •{" "}
+                {scannedResult.ticketQuantity || 1} Ticket(s)
+              </p>
+              <p className="text-[11px] text-emerald-400/90 font-mono">
+                Status updated: Checked In &amp; Attended
               </p>
             </div>
 
             {scannedResult.paymentStatus === "paid_at_venue" && (
               <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 text-xs font-mono font-medium">
-                ✓ Offline Payment Collected: ₹{scannedResult.amountPaid || scannedResult.amountDue} ({scannedResult.paymentMethodOffline?.toUpperCase() || "CASH"})
+                ✓ Offline Payment Collected: ₹{scannedResult.amountPaid || scannedResult.amountDue} (
+                {scannedResult.paymentMethodOffline?.toUpperCase() || "CASH"})
               </div>
             )}
 
             <div className="pt-2 flex flex-col gap-2">
               <Button
+                type="button"
                 onClick={handleScanNext}
                 className="w-full bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white font-bold text-xs h-11 gap-2 shadow-lg"
               >
                 <Camera className="w-4 h-4" /> Scan Next Attendee
               </Button>
               <Button
+                type="button"
                 variant="outline"
                 onClick={onClose}
                 className="w-full bg-zinc-900 border-zinc-800 text-zinc-300 hover:bg-zinc-800 text-xs h-9"
@@ -732,6 +875,15 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
             </div>
           </div>
         )}
+        {/* Hidden file input & scratch element for QR image decoding */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          onChange={handleQrImageUpload}
+          className="hidden"
+        />
+        <div id="qr-file-temp-container" className="hidden" />
       </DialogContent>
     </Dialog>
   );

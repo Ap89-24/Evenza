@@ -33,8 +33,9 @@ const MyEventPage = () => {
     const { mutate: deleteEvent } = useConvexMutation(api.events.deleteEvent);
 
     const isPro = currentUser?.plan === "pro";
-    const eventsCount = events?.length || 0;
-    const isLimitReached = !isPro && eventsCount >= 1;
+    const ownedEventsCount = events?.filter((e) => !e.isTeamEvent).length || 0;
+    const freeEventsUsed = Math.max(ownedEventsCount, currentUser?.freeEventsCreated || 0);
+    const isLimitReached = !isPro && freeEventsUsed >= 4;
 
     const [tabFilter, setTabFilter] = useState("all");
     const [currentPage, setCurrentPage] = useState(1);
@@ -120,7 +121,7 @@ const MyEventPage = () => {
           <div className="flex items-center gap-3 w-full sm:w-auto justify-between sm:justify-end">
             {!isPro && (
               <div className="px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-gray-300">
-                Plan: <span className="font-semibold text-purple-400">Free</span> ({eventsCount}/1 event)
+                Plan: <span className="font-semibold text-purple-400">Free</span> ({freeEventsUsed}/4 events)
               </div>
             )}
 
@@ -135,7 +136,7 @@ const MyEventPage = () => {
           <div className="p-4 rounded-xl border border-purple-500/30 bg-gradient-to-r from-purple-950/40 via-zinc-900 to-zinc-950 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div className="space-y-1">
               <div className="flex items-center gap-2 font-semibold text-sm text-white">
-                <Crown className="w-4 h-4 text-purple-400" /> Free Plan Limit Reached (1/1 Event Created)
+                <Crown className="w-4 h-4 text-purple-400" /> Free Plan Limit Reached ({Math.min(freeEventsUsed, 4)}/4 Events Created)
               </div>
               <p className="text-xs text-gray-400">
                 Upgrade to Pro to create unlimited events, unlock AI Event Copilot, advanced analytics & custom branding!

@@ -153,7 +153,7 @@ export default function BillingPage() {
               <p className="text-sm text-gray-400">
                 {isPro
                   ? "Unlimited events, 1,000 attendees/event, AI Event Copilot & Full Marketing AI enabled."
-                  : "Includes 1 event limit and up to 50 attendees per event."}
+                  : "Includes up to 4 events and up to 50 attendees per event."}
               </p>
 
               {isPro && activeSubscription && (
@@ -212,7 +212,7 @@ export default function BillingPage() {
               <tbody className="divide-y divide-zinc-800/50">
                 <tr>
                   <td className="py-3 font-medium">Events Limit</td>
-                  <td className="py-3 text-gray-400">1 Event</td>
+                  <td className="py-3 text-gray-400">Up to 4 Events</td>
                   <td className="py-3 font-bold text-emerald-400">Unlimited</td>
                 </tr>
                 <tr>

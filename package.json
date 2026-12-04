@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "convex:deploy": "convex deploy -y"
   },
   "dependencies": {
     "@clerk/clerk-react": "^5.59.6",

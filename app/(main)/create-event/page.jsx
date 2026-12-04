@@ -208,8 +208,8 @@ const CreateEvent = () => {
         return;
       }
 
-      //check event limit for free users
-      if(!hasPro && (currentUser?.freeEventsCreated >= 1 || currentUser?.plan !== "pro")){
+      //check event limit for free users (up to 4 free events)
+      if (!hasPro && (currentUser?.freeEventsCreated || 0) >= 4) {
         setUpgradeReason("limit");
         setShowUpgradeModal(true);
         return;
@@ -264,13 +264,119 @@ const CreateEvent = () => {
   };
 
   const handleAiGenerate = (generatedData) => {
-   // console.log("AI DATA:", generatedData); // 👈 ADD THIS
-    setValue("title", generatedData.title);
-    setValue("description", generatedData.description);
-    setValue("category", generatedData.category);
-    setValue("capacity", generatedData.suggestedCapacity);
-    setValue("ticketType", generatedData.suggestedTicketType);
-    toast.success("Event details filled! Customize as needed.");
+    if (!generatedData) return;
+
+    if (generatedData.title) {
+      setValue("title", generatedData.title, { shouldValidate: true, shouldDirty: true });
+    }
+    if (generatedData.description) {
+      setValue("description", generatedData.description, { shouldValidate: true, shouldDirty: true });
+    }
+    if (generatedData.category) {
+      const matchedCat = CATEGORIES.find(
+        (c) => c.id.toLowerCase() === String(generatedData.category).toLowerCase().trim()
+      );
+      if (matchedCat) {
+        setValue("category", matchedCat.id, { shouldValidate: true, shouldDirty: true });
+      }
+    }
+
+    if (generatedData.suggestedCapacity) {
+      const rawCap = Number(generatedData.suggestedCapacity) || 50;
+      const safeCap = Math.max(1, Math.min(rawCap, hasPro ? 1000 : 50));
+      setValue("capacity", safeCap, { shouldValidate: true, shouldDirty: true });
+    }
+
+    if (generatedData.suggestedTicketType) {
+      const tType = generatedData.suggestedTicketType === "paid" ? "paid" : "free";
+      setValue("ticketType", tType, { shouldValidate: true, shouldDirty: true });
+      if (tType === "paid" && generatedData.suggestedTicketPrice) {
+        setValue("ticketPrice", Number(generatedData.suggestedTicketPrice), {
+          shouldValidate: true,
+          shouldDirty: true,
+        });
+      }
+    }
+
+    if (generatedData.locationType) {
+      setValue(
+        "locationType",
+        generatedData.locationType === "online" ? "online" : "physical",
+        { shouldValidate: true, shouldDirty: true }
+      );
+    }
+
+    if (generatedData.address) {
+      setValue("address", generatedData.address, { shouldValidate: true, shouldDirty: true });
+    }
+
+    // Match State & City against country-state-city India dataset
+    if (generatedData.state) {
+      const rawState = String(generatedData.state).toLowerCase().trim();
+      const matchedState =
+        IndianStates.find((s) => s.name.toLowerCase() === rawState) ||
+        IndianStates.find((s) => s.name.toLowerCase().includes(rawState));
+
+      if (matchedState) {
+        setValue("state", matchedState.name, { shouldValidate: true, shouldDirty: true });
+
+        if (generatedData.city) {
+          const stateCities = City.getCitiesOfState("IN", matchedState.isoCode);
+          const cityAliases = {
+            bangalore: "bengaluru",
+            bombay: "mumbai",
+            madras: "chennai",
+            calcutta: "kolkata",
+            gurgaon: "gurugram",
+            trivandrum: "thiruvananthapuram",
+            cochin: "kochi",
+            pondicherry: "puducherry",
+            banaras: "varanasi",
+            baroda: "vadodara",
+            mysore: "mysuru",
+            mangalore: "mangaluru",
+          };
+          const rawCity = String(generatedData.city).toLowerCase().trim();
+          const normalizedCity = cityAliases[rawCity] || rawCity;
+
+          const matchedCity =
+            stateCities.find((c) => c.name.toLowerCase() === normalizedCity) ||
+            stateCities.find((c) => c.name.toLowerCase() === rawCity) ||
+            stateCities.find((c) => c.name.toLowerCase().includes(normalizedCity));
+
+          if (matchedCity) {
+            setValue("city", matchedCity.name, { shouldValidate: true, shouldDirty: true });
+          }
+        }
+      }
+    }
+
+    // Dates & Times
+    const parseLocalDate = (dateStr) => {
+      if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
+      const d = new Date(`${dateStr}T00:00:00`);
+      return Number.isNaN(d.getTime()) ? null : d;
+    };
+
+    const parsedStart = parseLocalDate(generatedData.suggestedStartDate);
+    const parsedEnd = parseLocalDate(generatedData.suggestedEndDate);
+    if (parsedStart) {
+      setValue("startDate", parsedStart, { shouldValidate: true, shouldDirty: true });
+      setValue(
+        "endDate",
+        parsedEnd && parsedEnd >= parsedStart ? parsedEnd : parsedStart,
+        { shouldValidate: true, shouldDirty: true }
+      );
+    }
+
+    if (generatedData.suggestedStartTime && timeRegex.test(generatedData.suggestedStartTime)) {
+      setValue("startTime", generatedData.suggestedStartTime, { shouldValidate: true, shouldDirty: true });
+    }
+    if (generatedData.suggestedEndTime && timeRegex.test(generatedData.suggestedEndTime)) {
+      setValue("endTime", generatedData.suggestedEndTime, { shouldValidate: true, shouldDirty: true });
+    }
+
+    toast.success("All event details filled by AI! Review and customize as needed.");
   };
 
   return (
@@ -283,7 +389,7 @@ const CreateEvent = () => {
           <h1 className="text-5xl font-bold">Create Event</h1>
           {!hasPro && (
             <p className="text-sm text-muted-foreground mt-2">
-              Free: {currentUser?.freeEventsCreated || 0}/1 events created
+              Free: {currentUser?.freeEventsCreated || 0}/4 events created
             </p>
           )}
         </div>
@@ -584,7 +690,6 @@ const CreateEvent = () => {
              type="radio"
              value="free"
              {...register("ticketType")}
-             defaultChecked
              />
              Free
              </label>
