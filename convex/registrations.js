@@ -7,6 +7,27 @@ const generateQRCode = () => {
     return `EVT-${Date.now()}-${Math.random().toString(36).substr(2,9).toUpperCase()}`;
 }
 
+async function resolveUser(ctx, clerkUserId) {
+    const identity = await ctx.auth.getUserIdentity();
+    if (identity) {
+        const user = await ctx.db
+            .query("users")
+            .withIndex("by_token", (q) => q.eq("tokenIdentifier", identity.tokenIdentifier))
+            .unique();
+        if (user) return user;
+    }
+    if (clerkUserId) {
+        const users = await ctx.db.query("users").collect();
+        const matched = users.find(
+            (u) =>
+                u.tokenIdentifier.endsWith(clerkUserId) ||
+                u.tokenIdentifier === clerkUserId
+        );
+        if (matched) return matched;
+    }
+    return null;
+}
+
 export const registerForEvent = mutation({
     args: {
         eventId: v.id("events"),
@@ -228,16 +249,7 @@ export const checkInAttendee = mutation({
         paymentNotes: v.optional(v.string()),
     },
     handler: async(ctx , args) => {
-        let user = await ctx.runQuery(
-            internal.users.getCurrentUser,
-            args.clerkUserId ? { clerkUserId: args.clerkUserId } : {}
-        );
-        if (!user && args.clerkUserId) {
-            user = await ctx.db
-                .query("users")
-                .withIndex("by_clerk_id", (q) => q.eq("clerkUserId", args.clerkUserId))
-                .unique();
-        }
+        const user = await resolveUser(ctx, args.clerkUserId);
         if (!user) {
             throw new Error("Authentication required to check in attendees.");
         }
@@ -280,8 +292,13 @@ export const checkInAttendee = mutation({
                 event: { title: event.title },
             };
         }
-         
-        if(registration.checkedIn){
+
+        const isPendingPayment =
+            registration.paymentStatus === "pay_at_venue" ||
+            registration.paymentStatus === "unpaid";
+
+        // Prevent duplicate check-ins unless completing a pending offline payment for an active scan
+        if (registration.checkedIn && !(args.markAsPaid && isPendingPayment)) {
             return {
                 success: false,
                 alreadyCheckedIn: true,
@@ -294,7 +311,7 @@ export const checkInAttendee = mutation({
 
         const patchData = {
             checkedIn: true,
-            checkedInAt: Date.now(),
+            checkedInAt: registration.checkedInAt || Date.now(),
             bookingStatus: "attended",
         };
 
@@ -347,16 +364,7 @@ export const getTicketDetailsByQR = query({
     handler: async (ctx, args) => {
         if (!args.qrCode || !args.qrCode.trim()) return null;
 
-        let user = await ctx.runQuery(
-            internal.users.getCurrentUser,
-            args.clerkUserId ? { clerkUserId: args.clerkUserId } : {}
-        );
-        if (!user && args.clerkUserId) {
-            user = await ctx.db
-                .query("users")
-                .withIndex("by_clerk_id", (q) => q.eq("clerkUserId", args.clerkUserId))
-                .unique();
-        }
+        await resolveUser(ctx, args.clerkUserId);
 
         const registration = await ctx.db
             .query("registrations")
@@ -394,16 +402,7 @@ export const getEventRegistrations = query({
         clerkUserId: v.optional(v.string()),
     },
     handler: async(ctx , args) => {
-        let user = await ctx.runQuery(
-            internal.users.getCurrentUser,
-            args.clerkUserId ? { clerkUserId: args.clerkUserId } : {}
-        );
-        if (!user && args.clerkUserId) {
-            user = await ctx.db
-                .query("users")
-                .withIndex("by_clerk_id", (q) => q.eq("clerkUserId", args.clerkUserId))
-                .unique();
-        }
+        const user = await resolveUser(ctx, args.clerkUserId);
 
         if(!user) {
             return [];
@@ -448,16 +447,7 @@ export const markTicketAsPaidAtVenue = mutation({
     clerkUserId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    let user = await ctx.runQuery(
-        internal.users.getCurrentUser,
-        args.clerkUserId ? { clerkUserId: args.clerkUserId } : {}
-    );
-    if (!user && args.clerkUserId) {
-        user = await ctx.db
-            .query("users")
-            .withIndex("by_clerk_id", (q) => q.eq("clerkUserId", args.clerkUserId))
-            .unique();
-    }
+    const user = await resolveUser(ctx, args.clerkUserId);
     if (!user) throw new Error("Authentication required.");
 
     const registration = await ctx.db.get(args.registrationId);
@@ -513,16 +503,7 @@ export const correctTicketPaymentStatus = mutation({
     clerkUserId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    let user = await ctx.runQuery(
-        internal.users.getCurrentUser,
-        args.clerkUserId ? { clerkUserId: args.clerkUserId } : {}
-    );
-    if (!user && args.clerkUserId) {
-        user = await ctx.db
-            .query("users")
-            .withIndex("by_clerk_id", (q) => q.eq("clerkUserId", args.clerkUserId))
-            .unique();
-    }
+    const user = await resolveUser(ctx, args.clerkUserId);
     if (!user) throw new Error("Authentication required.");
 
     const registration = await ctx.db.get(args.registrationId);

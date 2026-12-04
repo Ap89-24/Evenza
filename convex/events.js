@@ -6,6 +6,20 @@ import { internal } from "./_generated/api";
 // TODO:Create event function arr not working with free ticketType only works with paid one only.I need to fix them later...
 
 
+// Generate upload URL for Convex File Storage (keeps event documents well under 1 MiB)
+export const generateUploadUrl = mutation({
+    handler: async (ctx) => {
+        return await ctx.storage.generateUploadUrl();
+    },
+});
+
+export const getStorageUrl = mutation({
+    args: { storageId: v.id("_storage") },
+    handler: async (ctx, args) => {
+        return await ctx.storage.getUrl(args.storageId);
+    },
+});
+
 //Create events.....
 export const createEvent = mutation({
     args: {
@@ -88,17 +102,18 @@ export const createEvent = mutation({
             }
 
             const isPro = user.plan === "pro";
+            const FREE_EVENT_LIMIT = 4;
 
-            // SERVER-SIDE CHECK: Event creation limit for Free users (1 event limit)
+            // SERVER-SIDE CHECK: Event creation limit for Free users (4 events limit)
             if (!isPro) {
                 const userEvents = await ctx.db
                     .query("events")
                     .withIndex("by_organizer", (q) => q.eq("organizerId", user._id))
                     .collect();
 
-                if (userEvents.length >= 1 || user.freeEventsCreated >= 1) {
+                if (userEvents.length >= FREE_EVENT_LIMIT || (user.freeEventsCreated || 0) >= FREE_EVENT_LIMIT) {
                     throw new Error(
-                        "You've reached your Free plan limit. Free includes 1 event. Upgrade to Pro to create unlimited events."
+                        "You've reached your Free plan limit. Free includes 4 events. Upgrade to Pro to create unlimited events."
                     );
                 }
 
@@ -123,6 +138,12 @@ export const createEvent = mutation({
                         "Custom theme colors are available with Pro. Upgrade to Pro to customize event branding."
                     );
                 }
+            }
+
+            if (args.coverImage && args.coverImage.length > 750_000) {
+                throw new Error(
+                    "Cover image payload is too large for database storage. Please re-upload the image using the image picker."
+                );
             }
 
             // Generate slug from title

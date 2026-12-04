@@ -123,7 +123,7 @@ const UpgradeModal = ({ isOpen, onClose, trigger = "limit" }) => {
   const getTriggerText = () => {
     switch (trigger) {
       case "limit":
-        return "You've reached your Free plan event limit.";
+        return "You've reached your Free plan limit of 4 events.";
       case "attendee":
         return "You've reached the 50-attendee limit for Free events.";
       case "copilot":
@@ -180,7 +180,7 @@ const UpgradeModal = ({ isOpen, onClose, trigger = "limit" }) => {
               <ul className="space-y-2.5 text-xs text-gray-300">
                 <li className="flex items-center gap-2">
                   <Check className="w-4 h-4 text-green-400 shrink-0" />
-                  <span><strong>1</strong> event limit</span>
+                  <span>Up to <strong>4</strong> events</span>
                 </li>
                 <li className="flex items-center gap-2">
                   <Check className="w-4 h-4 text-green-400 shrink-0" />

@@ -36,12 +36,16 @@ export function AiEventGenerator({ onEventGenerated }) {
             });
 
             const data = await response.json();
+            if (!response.ok || data?.error || !data?.title) {
+                throw new Error(data?.error || "Failed to generate event details.");
+            }
+
             onEventGenerated(data);
             toast.success("Event details generated! Review and customize below 🎉🎉");
             setIsOpen(false);
             setPrompt("");
         } catch (error) {
-            toast.error("Failed to generate Event. Please try again.");
+            toast.error(error?.message || "Failed to generate Event. Please try again.");
             console.error(error);
         }
         finally{

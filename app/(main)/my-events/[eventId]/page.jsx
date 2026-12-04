@@ -360,14 +360,19 @@ const EventDashboard = () => {
           </div>
         )}
 
-        {/* Scan QR banner for event day */}
-        {stats.isEventToday && !stats.isEventPast && (
+        {/* Scan QR Check-In Banner */}
+        {!stats.isEventPast && (
           <Button
             size="lg"
-            className="w-full gap-2 h-12 bg-gradient-to-r from-orange-500 via-pink-500 to-red-500 text-white font-bold text-base shadow-lg hover:scale-[1.01] transition-transform"
+            className="w-full gap-2 h-12 bg-gradient-to-r from-orange-500 via-pink-500 to-red-500 text-white font-bold text-base shadow-lg hover:scale-[1.01] transition-transform cursor-pointer"
             onClick={() => setShowQrScanner(true)}
           >
             <QrCode className="w-6 h-6" /> Scan QR Code to Check-In Attendee
+            {stats.isEventToday && (
+              <Badge className="ml-2 bg-white/20 text-white border-none text-[10px]">
+                Event Day Live
+              </Badge>
+            )}
           </Button>
         )}
 
@@ -473,7 +478,7 @@ const EventDashboard = () => {
                   )}
                 </TabsList>
 
-                <div className="flex items-center gap-2 w-full sm:w-auto">
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                   <div className="relative flex-1 sm:w-64">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
                     <Input
@@ -483,6 +488,13 @@ const EventDashboard = () => {
                       className="pl-9 h-9"
                     />
                   </div>
+                  <Button
+                    size="sm"
+                    onClick={() => setShowQrScanner(true)}
+                    className="gap-1.5 h-9 bg-purple-600 hover:bg-purple-700 text-white cursor-pointer"
+                  >
+                    <QrCode className="w-4 h-4" /> Scan QR
+                  </Button>
                   <Button variant="outline" size="sm" onClick={handleExportCSV} className="gap-2 h-9">
                     <Download className="w-4 h-4" /> Export CSV
                   </Button>

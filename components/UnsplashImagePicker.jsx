@@ -13,6 +13,58 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 import { Check, Image as ImageIcon, Loader2, Search, UploadCloud } from "lucide-react";
 import Image from "next/image";
 import { toast } from "sonner";
+import { useMutation } from "convex/react";
+import { api } from "@/convex/_generated/api";
+
+// Resize & compress large local images in the browser before upload
+async function compressImageForUpload(file, maxWidth = 1600, quality = 0.85) {
+  if (file.size <= 500 * 1024) {
+    return file;
+  }
+
+  return new Promise((resolve) => {
+    const img = new window.Image();
+    const objectUrl = URL.createObjectURL(file);
+
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      let { width, height } = img;
+      if (width > maxWidth) {
+        height = Math.round((height * maxWidth) / width);
+        width = maxWidth;
+      }
+
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        resolve(file);
+        return;
+      }
+
+      ctx.drawImage(img, 0, 0, width, height);
+      canvas.toBlob(
+        (blob) => {
+          if (blob && blob.size < file.size) {
+            resolve(new File([blob], file.name, { type: "image/jpeg" }));
+          } else {
+            resolve(file);
+          }
+        },
+        "image/jpeg",
+        quality
+      );
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(file);
+    };
+
+    img.src = objectUrl;
+  });
+}
 
 export function UnsplashImagePicker({ IsOpen, OnClose, OnSelect }) {
   const [activeTab, setActiveTab] = useState("unsplash");
@@ -20,9 +72,12 @@ export function UnsplashImagePicker({ IsOpen, OnClose, OnSelect }) {
   const [images, setImages] = useState([]);
   const [loading, setLoading] = useState(false);
 
-  // Local Upload State
+  // Local Upload State (stored in Convex File Storage so documents stay well under 1 MiB)
   const [localPreview, setLocalPreview] = useState(null);
   const [uploading, setUploading] = useState(false);
+
+  const generateUploadUrl = useMutation(api.events.generateUploadUrl);
+  const getStorageUrl = useMutation(api.events.getStorageUrl);
 
   // API call for searching Unsplash images
   const searchImages = async (searchQuery) => {
@@ -50,8 +105,8 @@ export function UnsplashImagePicker({ IsOpen, OnClose, OnSelect }) {
     searchImages(query);
   };
 
-  // Local Device File Selection Handler
-  const handleFileChange = (e) => {
+  // Local Device File Selection Handler -> Uploads to Convex Storage
+  const handleFileChange = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -60,23 +115,41 @@ export function UnsplashImagePicker({ IsOpen, OnClose, OnSelect }) {
       return;
     }
 
-    // Limit file size to 5MB for fast encoding
     if (file.size > 5 * 1024 * 1024) {
       toast.error("Image file is too large. Please select an image under 5MB.");
       return;
     }
 
     setUploading(true);
-    const reader = new FileReader();
-    reader.onload = () => {
-      setLocalPreview(reader.result);
+    try {
+      const preparedFile = await compressImageForUpload(file);
+      const uploadUrl = await generateUploadUrl();
+
+      const uploadResponse = await fetch(uploadUrl, {
+        method: "POST",
+        headers: { "Content-Type": preparedFile.type || "image/jpeg" },
+        body: preparedFile,
+      });
+
+      if (!uploadResponse.ok) {
+        throw new Error("Image upload to storage failed.");
+      }
+
+      const { storageId } = await uploadResponse.json();
+      const publicUrl = await getStorageUrl({ storageId });
+
+      if (!publicUrl) {
+        throw new Error("Could not resolve uploaded image URL.");
+      }
+
+      setLocalPreview(publicUrl);
+      toast.success("Image uploaded cleanly!");
+    } catch (err) {
+      console.error("Upload error:", err);
+      toast.error(err?.message || "Failed to upload image. Please try again.");
+    } finally {
       setUploading(false);
-    };
-    reader.onerror = () => {
-      toast.error("Failed to read image file.");
-      setUploading(false);
-    };
-    reader.readAsDataURL(file);
+    }
   };
 
   const handleSelectLocal = () => {
@@ -171,14 +244,24 @@ export function UnsplashImagePicker({ IsOpen, OnClose, OnSelect }) {
           {/* TAB 2: UPLOAD FROM LOCAL DEVICE */}
           <TabsContent value="local" className="flex-1 flex flex-col overflow-hidden space-y-4">
             <div className="flex-1 border-2 border-dashed border-zinc-700 hover:border-purple-500 rounded-2xl p-8 bg-zinc-900/30 flex flex-col items-center justify-center text-center transition-colors relative">
-              <input
-                type="file"
-                accept="image/*"
-                onChange={handleFileChange}
-                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
-              />
+              {!localPreview && (
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleFileChange}
+                  disabled={uploading}
+                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                />
+              )}
 
-              {localPreview ? (
+              {uploading ? (
+                <div className="space-y-3 pointer-events-none">
+                  <div className="w-16 h-16 rounded-2xl bg-purple-500/20 text-purple-400 flex items-center justify-center mx-auto">
+                    <Loader2 className="w-8 h-8 animate-spin" />
+                  </div>
+                  <p className="text-sm font-semibold text-white">Optimizing & uploading image...</p>
+                </div>
+              ) : localPreview ? (
                 <div className="space-y-4 w-full max-w-md z-20">
                   <div className="relative aspect-video w-full rounded-xl overflow-hidden border-2 border-purple-500 shadow-xl">
                     <Image
@@ -189,27 +272,34 @@ export function UnsplashImagePicker({ IsOpen, OnClose, OnSelect }) {
                     />
                   </div>
                   <p className="text-xs text-emerald-400 font-semibold flex items-center justify-center gap-1">
-                    <Check className="w-4 h-4" /> Ready to use as cover image!
+                    <Check className="w-4 h-4" /> Uploaded and ready to use as cover image!
                   </p>
-                  <Button
-                    onClick={handleSelectLocal}
-                    className="w-full bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white font-bold"
-                  >
-                    Set as Cover Image
-                  </Button>
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setLocalPreview(null)}
+                      className="border-zinc-700 text-zinc-200 hover:bg-zinc-800"
+                    >
+                      Change
+                    </Button>
+                    <Button
+                      type="button"
+                      onClick={handleSelectLocal}
+                      className="flex-1 bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white font-bold"
+                    >
+                      Set as Cover Image
+                    </Button>
+                  </div>
                 </div>
               ) : (
                 <div className="space-y-3 pointer-events-none">
                   <div className="w-16 h-16 rounded-2xl bg-purple-500/20 text-purple-400 flex items-center justify-center mx-auto">
-                    {uploading ? (
-                      <Loader2 className="w-8 h-8 animate-spin" />
-                    ) : (
-                      <ImageIcon className="w-8 h-8" />
-                    )}
+                    <ImageIcon className="w-8 h-8" />
                   </div>
                   <div>
                     <p className="text-base font-bold text-white">
-                      Click to upload or drag & drop an image
+                      Click to upload or drag &amp; drop an image
                     </p>
                     <p className="text-xs text-muted-foreground mt-1">
                       Supports PNG, JPG, JPEG, WEBP (Max 5MB)
