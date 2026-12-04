@@ -25,7 +25,6 @@ export default function RootLayout({ children }) {
         suppressHydrationWarning
         className={`bg-linear-to-br from-gray-950 via-zinc-900 to-stone-900 text-white overflow-x-hidden max-w-full min-h-screen relative`}
       >
-        <AppSplashLoader />
         <ThemeProvider
           attribute="class"
           defaultTheme="system"
@@ -37,6 +36,8 @@ export default function RootLayout({ children }) {
               theme: shadesOfPurple,
             }}
           >
+            <AppSplashLoader />
+            
             <ConvexClientProvider>
               <SmoothScroll>
                 <Header />
