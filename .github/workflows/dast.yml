@@ -1,0 +1,26 @@
+name: Evenza DAST - OWASP ZAP
+
+on:
+  workflow_dispatch:
+
+  schedule:
+    - cron: "0 2 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  zap-baseline:
+    name: OWASP ZAP Baseline Scan
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Run OWASP ZAP Baseline Scan
+        uses: zaproxy/action-baseline@v0.15.0
+        with:
+          target: "https://evenzza.in"
+          fail_action: false
+          allow_issue_writing: false
