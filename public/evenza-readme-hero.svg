@@ -1,0 +1,119 @@
+<svg width="1200" height="320" viewBox="0 0 1200 320" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="obsidianBg" x1="0" y1="0" x2="1200" y2="320" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#09090b" />
+      <stop offset="50%" stop-color="#111118" />
+      <stop offset="100%" stop-color="#18181b" />
+    </linearGradient>
+    <radialGradient id="purpleGlow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(260 110) rotate(25) scale(420 220)">
+      <stop offset="0%" stop-color="#9333ea" stop-opacity="0.32" />
+      <stop offset="100%" stop-color="#9333ea" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="pinkGlow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(960 220) rotate(-15) scale(380 200)">
+      <stop offset="0%" stop-color="#ec4899" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#ec4899" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="evenzaBg" x1="0" y1="0" x2="40" y2="40" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#9333ea" />
+      <stop offset="0.5" stop-color="#6366f1" />
+      <stop offset="1" stop-color="#2563eb" />
+    </linearGradient>
+    <linearGradient id="evenzaSymbol" x1="10" y1="10" x2="30" y2="30" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffffff" />
+      <stop offset="1" stop-color="#e0e7ff" />
+    </linearGradient>
+    <linearGradient id="accentLine" x1="0" y1="0" x2="1200" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9333ea" stop-opacity="0" />
+      <stop offset="30%" stop-color="#9333ea" />
+      <stop offset="65%" stop-color="#ec4899" />
+      <stop offset="100%" stop-color="#6366f1" stop-opacity="0" />
+    </linearGradient>
+    <filter id="emblemGlow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#9333ea" flood-opacity="0.45" />
+    </filter>
+  </defs>
+
+  <!-- Base Dark Canvas -->
+  <rect width="1200" height="320" rx="24" fill="url(#obsidianBg)" />
+  <rect x="0.75" y="0.75" width="1198.5" height="318.5" rx="23.25" stroke="#27272a" stroke-width="1.5" />
+
+  <!-- Subtle Ambient Glows -->
+  <rect width="1200" height="320" rx="24" fill="url(#purpleGlow)" />
+  <rect width="1200" height="320" rx="24" fill="url(#pinkGlow)" />
+
+  <!-- Subtle Grid Dots -->
+  <g opacity="0.16" fill="#a1a1aa">
+    <circle cx="80" cy="48" r="1.5" /><circle cx="140" cy="48" r="1.5" /><circle cx="200" cy="48" r="1.5" />
+    <circle cx="1000" cy="48" r="1.5" /><circle cx="1060" cy="48" r="1.5" /><circle cx="1120" cy="48" r="1.5" />
+    <circle cx="1000" cy="272" r="1.5" /><circle cx="1060" cy="272" r="1.5" /><circle cx="1120" cy="272" r="1.5" />
+  </g>
+
+  <!-- Official Evenza Emblem -->
+  <g transform="translate(84, 72) scale(2.4)" filter="url(#emblemGlow)">
+    <rect width="40" height="40" rx="11" fill="url(#evenzaBg)" />
+    <path
+      d="M12 11H27C27.5523 11 28 11.4477 28 12V14.5C28 15.0523 27.5523 15.5 27 15.5H16.5V18.5H24.5C25.0523 18.5 25.5 18.9477 25.5 19.5V22C25.5 22.5523 25.0523 23 24.5 23H16.5V26H27C27.5523 26 28 26.4477 28 27V29.5C28 30.0523 27.5523 30.5 27 30.5H12C11.4477 30.5 11 30.0523 11 29.5V12.5C11 11.9477 11.4477 11.5 12 11.5Z"
+      fill="url(#evenzaSymbol)"
+    />
+    <path
+      d="M27 9.5L28.2 11.8L30.5 13L28.2 14.2L27 16.5L25.8 14.2L23.5 13L25.8 11.8L27 9.5Z"
+      fill="#38bdf8"
+    />
+  </g>
+
+  <!-- Wordmark & Tagline -->
+  <text
+    x="208"
+    y="134"
+    fill="#ffffff"
+    font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+    font-size="68"
+    font-weight="800"
+    letter-spacing="-2"
+  >
+    Evenza
+  </text>
+
+  <rect x="466" y="92" width="136" height="28" rx="14" fill="#3b0764" stroke="#9333ea" stroke-opacity="0.6" />
+  <text
+    x="534"
+    y="110"
+    text-anchor="middle"
+    fill="#e9d5ff"
+    font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+    font-size="12"
+    font-weight="700"
+    letter-spacing="0.6"
+  >
+    AI EVENT PLATFORM
+  </text>
+
+  <text
+    x="210"
+    y="174"
+    fill="#a1a1aa"
+    font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+    font-size="20"
+    font-weight="500"
+  >
+    Discover events, reserve QR passes with Pay-at-Venue settlement &amp; automate hosting with AI.
+  </text>
+
+  <!-- Dark Feature Pills -->
+  <g transform="translate(210, 206)" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600">
+    <rect x="0" y="0" width="160" height="34" rx="10" fill="#18181b" stroke="#3f3f46" />
+    <text x="80" y="21" text-anchor="middle" fill="#e4e4e7">✨ AI Event Creator</text>
+
+    <rect x="172" y="0" width="166" height="34" rx="10" fill="#18181b" stroke="#3f3f46" />
+    <text x="255" y="21" text-anchor="middle" fill="#e4e4e7">📷 Gate QR Check-In</text>
+
+    <rect x="350" y="0" width="182" height="34" rx="10" fill="#18181b" stroke="#3f3f46" />
+    <text x="441" y="21" text-anchor="middle" fill="#fcd34d">🎟️ Pay-at-Venue Policy</text>
+
+    <rect x="544" y="0" width="186" height="34" rx="10" fill="#18181b" stroke="#9333ea" stroke-opacity="0.7" />
+    <text x="637" y="21" text-anchor="middle" fill="#d8b4fe">👑 Razorpay Pro Billing</text>
+  </g>
+
+  <!-- Bottom Gradient Accent Line -->
+  <rect x="60" y="317" width="1080" height="3" rx="1.5" fill="url(#accentLine)" />
+</svg>

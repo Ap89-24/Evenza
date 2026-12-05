@@ -21,6 +21,7 @@
     <a href="#-system-architecture"><img src="https://img.shields.io/badge/Architecture-09090b?style=flat-square&logo=diagramsdotnet&logoColor=6366f1" alt="Architecture" /></a>
     <a href="#-plans--payment-separation"><img src="https://img.shields.io/badge/Plans_%26_Payments-09090b?style=flat-square&logo=cashapp&logoColor=10b981" alt="Plans & Payments" /></a>
     <a href="#-getting-started"><img src="https://img.shields.io/badge/Quick_Start-09090b?style=flat-square&logo=terminal&logoColor=38bdf8" alt="Quick Start" /></a>
+    <a href="./docs/USER_GUIDE.md"><img src="https://img.shields.io/badge/User_Guide-09090b?style=flat-square&logo=bookstack&logoColor=a855f7" alt="User Guide" /></a>
     <a href="#-compliance--legal"><img src="https://img.shields.io/badge/Legal_%26_DPDP-09090b?style=flat-square&logo=shield&logoColor=f59e0b" alt="Legal" /></a>
   </p>
 </div>
