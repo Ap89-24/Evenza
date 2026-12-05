@@ -11,6 +11,7 @@ import { ConvexClientProvider } from "./ConvexClientProvider";
 import { ClerkProvider } from "@clerk/nextjs";
 import { shadesOfPurple } from "@clerk/themes";
 import { Toaster } from "@/components/ui/sonner";
+import { LEGAL_NAV_LINKS } from "@/lib/site-config";
 import AdvancedPageTransition from "@/components/AdvancedPageTransition";
 
 export const metadata = {
@@ -53,13 +54,32 @@ export default function RootLayout({ children }) {
                     <div className="relative z-10 min-h-[70vh] max-w-full overflow-x-hidden">{children}</div>
 
                     {/* {footer} */}
-                    <footer className="border-t border-gray-800/80 max-w-7xl py-8 px-6 mx-auto flex flex-col md:flex-row items-center justify-between gap-4 overflow-hidden">
-                      <div className="flex items-center gap-3">
-                        <BrandSymbol />
+                    <footer className="relative z-10 border-t border-gray-800/80 max-w-7xl py-8 px-6 mx-auto space-y-5 overflow-hidden">
+                      <div className="flex flex-col md:flex-row items-center justify-between gap-4">
+                        <div className="flex items-center gap-3">
+                          <BrandSymbol />
+                        </div>
+
+                        <nav
+                          aria-label="Legal and Support Links"
+                          className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs sm:text-sm text-gray-400"
+                        >
+                          {LEGAL_NAV_LINKS.map((item) => (
+                            <Link
+                              key={item.href}
+                              href={item.href}
+                              className="hover:text-purple-300 transition-colors"
+                            >
+                              {item.label}
+                            </Link>
+                          ))}
+                        </nav>
                       </div>
-                      <div className="relative z-10 flex flex-col sm:flex-row items-center gap-3 text-xs sm:text-sm text-gray-400 text-center sm:text-left">
-                        <span>All Rights Reserved &copy; Evenza 2026 • AI-Powered Event Management Platform</span>
-                        <span className="hidden sm:inline text-gray-700">•</span>
+
+                      <div className="pt-4 border-t border-gray-800/50 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-gray-400 text-center sm:text-left">
+                        <span>
+                          All Rights Reserved &copy; Evenza 2026 • AI-Powered Event Management Platform
+                        </span>
                         <Link
                           href="/developer"
                           className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-purple-500/30 bg-purple-950/40 text-purple-300 hover:text-white hover:bg-purple-900/60 hover:border-purple-400 transition-all font-medium text-xs shadow-xs"
