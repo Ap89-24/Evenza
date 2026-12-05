@@ -12,6 +12,7 @@ import type * as dashboard from "../dashboard.js";
 import type * as event from "../event.js";
 import type * as events from "../events.js";
 import type * as http from "../http.js";
+import type * as lib_auth from "../lib/auth.js";
 import type * as payments from "../payments.js";
 import type * as payments_mutations from "../payments/mutations.js";
 import type * as payments_subscriptions from "../payments/subscriptions.js";
@@ -33,6 +34,7 @@ declare const fullApi: ApiFromModules<{
   event: typeof event;
   events: typeof events;
   http: typeof http;
+  "lib/auth": typeof lib_auth;
   payments: typeof payments;
   "payments/mutations": typeof payments_mutations;
   "payments/subscriptions": typeof payments_subscriptions;

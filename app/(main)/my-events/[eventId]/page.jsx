@@ -90,22 +90,20 @@ const EventDashboard = () => {
   // Analytics Report Modal state
   const [showAnalyticsReportModal, setShowAnalyticsReportModal] = useState(false);
 
-  const { userId } = useAuth();
+  const { userId, getToken } = useAuth();
   const { data: currentUser } = useConvexQuery(
-    api.users.getCurrentUser,
-    userId ? { clerkUserId: userId } : {}
+    api.users.getCurrentUser
   );
   const isPro = currentUser?.plan === "pro";
 
   const { data: DashboardData, isLoading } = useConvexQuery(
     api.dashboard.getEventDashboard,
-    { eventId, ...(userId ? { clerkUserId: userId } : {}) }
+    { eventId }
   );
 
   const { data: registrations, isLoading: registrationsLoading } =
     useConvexQuery(api.registrations.getEventRegistrations, {
       eventId,
-      ...(userId ? { clerkUserId: userId } : {}),
     });
 
   if (isLoading || registrationsLoading) {
@@ -208,9 +206,14 @@ const EventDashboard = () => {
     setCopilotLoading(true);
 
     try {
+      const token = await getToken().catch(() => null);
       const res = await fetch("/api/ai-copilot", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({
           prompt: promptToUse,
           eventContext: {
@@ -263,9 +266,14 @@ const EventDashboard = () => {
 
     setMarketingLoading(true);
     try {
+      const token = await getToken().catch(() => null);
       const res = await fetch("/api/marketing-ai", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({
           formatType: formatToUse,
           isPro,

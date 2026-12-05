@@ -6,6 +6,7 @@ const isProtectedRoute = createRouteMatcher([
    "/my-events(.*)",
    "/create-event(.*)",
    "/my-tickets(.*)",
+   "/billing(.*)",
 ]);
 
 const isAuthRoute = createRouteMatcher([

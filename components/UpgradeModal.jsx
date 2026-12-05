@@ -24,8 +24,7 @@ const UpgradeModal = ({ isOpen, onClose, trigger = "limit" }) => {
   const [acceptedPolicies, setAcceptedPolicies] = useState(false);
   const { user } = useUser();
   const { data: currentUser } = useConvexQuery(
-    api.users.getCurrentUser,
-    user?.id ? { clerkUserId: user.id } : {}
+    api.users.getCurrentUser
   );
   const createSubscriptionAction = useAction(api.payments.subscriptions.createProSubscription);
   const verifyPaymentAction = useAction(api.payments.verification.verifySubscriptionPayment);
@@ -54,7 +53,6 @@ const UpgradeModal = ({ isOpen, onClose, trigger = "limit" }) => {
       // 2. Create monthly subscription via secure Convex Node action
       toast.loading("Setting up your monthly subscription...", { id: "razorpay-init" });
       const checkoutData = await createSubscriptionAction({
-        clerkUserId: user?.id,
         userEmail: user?.primaryEmailAddress?.emailAddress,
         userName: user?.fullName || user?.firstName || "Evenza User",
       });
@@ -87,7 +85,6 @@ const UpgradeModal = ({ isOpen, onClose, trigger = "limit" }) => {
               razorpayPaymentId: response.razorpay_payment_id,
               razorpaySubscriptionId: response.razorpay_subscription_id,
               razorpaySignature: response.razorpay_signature,
-              clerkUserId: user?.id,
             });
 
             toast.dismiss("razorpay-verify");

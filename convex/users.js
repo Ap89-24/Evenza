@@ -1,52 +1,37 @@
 import { v } from "convex/values";
-import { mutation, query, internalMutation } from "./_generated/server";
-import { internal } from "./_generated/api";
+import { mutation, query, internalMutation, internalQuery } from "./_generated/server";
+import {
+  getAuthenticatedUser,
+  requireAuthenticatedUser,
+  requireOrProvisionUser,
+  requireVerifiedIdentity,
+} from "./lib/auth";
 
 export const store = mutation({
   args: {
-    clerkUserId: v.optional(v.string()),
     name: v.optional(v.string()),
     email: v.optional(v.string()),
     profileImageUrl: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    let identity = await ctx.auth.getUserIdentity();
-    let tokenIdentifier = identity?.tokenIdentifier;
+    const identity = await requireVerifiedIdentity(ctx);
+    const tokenIdentifier = identity.tokenIdentifier;
 
-    if (!tokenIdentifier && args.clerkUserId) {
-      tokenIdentifier = `https://quiet-walleye-29.clerk.accounts.dev|${args.clerkUserId}`;
-    }
-
-    if (!tokenIdentifier) {
-      return null;
-    }
-
-    let user = await ctx.db
+    const user = await ctx.db
       .query("users")
-      .withIndex("by_token", (q) =>
-        q.eq("tokenIdentifier", tokenIdentifier),
-      )
+      .withIndex("by_token", (q) => q.eq("tokenIdentifier", tokenIdentifier))
       .unique();
 
-    if (!user && args.clerkUserId) {
-      const allUsers = await ctx.db.query("users").collect();
-      user = allUsers.find(
-        (u) =>
-          u.tokenIdentifier.endsWith(args.clerkUserId) ||
-          u.tokenIdentifier === args.clerkUserId
-      ) || null;
-    }
-
-    const name = identity?.name ?? args.name ?? "Anonymous";
-    const email = identity?.email ?? args.email ?? "";
-    const profileImageUrl = identity?.pictureUrl ?? args.profileImageUrl;
+    const name = identity.name ?? args.name ?? "Evenza User";
+    const email = identity.email ?? args.email ?? "";
+    const profileImageUrl = identity.pictureUrl ?? args.profileImageUrl;
 
     if (user !== null) {
       const updates = {};
-      if (user.name !== name && name !== "Anonymous") {
+      if (user.name !== name && name && name !== "Anonymous") {
         updates.name = name;
       }
-      if (user.email !== email && email !== "") {
+      if (user.email !== email && email) {
         updates.email = email;
       }
       if (user.profileImageUrl !== profileImageUrl && profileImageUrl) {
@@ -76,67 +61,56 @@ export const store = mutation({
   },
 });
 
-// Check if user is logged in and return user data (supports Clerk user ID fallback)
+// Return currently authenticated user strictly from verified Clerk JWT identity
 export const getCurrentUser = query({
-  args: { clerkUserId: v.optional(v.string()) },
-  handler: async (ctx, args) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity) {
-      const user = await ctx.db
-        .query("users")
-        .withIndex("by_token", (q) =>
-          q.eq("tokenIdentifier", identity.tokenIdentifier)
-        )
-        .unique();
-
-      if (user) return user;
-    }
-
-    if (args?.clerkUserId) {
-      const users = await ctx.db.query("users").collect();
-      const user = users.find(
-        (u) =>
-          u.tokenIdentifier.endsWith(args.clerkUserId) ||
-          u.tokenIdentifier === args.clerkUserId
-      );
-      if (user) return user;
-    }
-
-    return null;
+  args: {},
+  handler: async (ctx) => {
+    const user = await getAuthenticatedUser(ctx);
+    if (!user) return null;
+    const { tokenIdentifier: _tokenIdentifier, ...safeUser } = user;
+    return safeUser;
   },
 });
 
-// Auto-provision or update dev user when Clerk authentication is in development
-export const storeOrUpdateDevUser = internalMutation({
+// Internal query for Convex actions/mutations
+export const getCurrentUserInternal = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    return await getAuthenticatedUser(ctx);
+  },
+});
+
+// Internal mutation to provision a user solely from verified Clerk JWT identity claims
+export const provisionFromVerifiedIdentity = internalMutation({
   args: {
-    clerkUserId: v.string(),
-    email: v.optional(v.string()),
+    tokenIdentifier: v.string(),
     name: v.optional(v.string()),
+    email: v.optional(v.string()),
+    profileImageUrl: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const users = await ctx.db.query("users").collect();
-    const existing = users.find(
-      (u) =>
-        u.tokenIdentifier.endsWith(args.clerkUserId) ||
-        u.tokenIdentifier === args.clerkUserId
-    );
+    const existing = await ctx.db
+      .query("users")
+      .withIndex("by_token", (q) => q.eq("tokenIdentifier", args.tokenIdentifier))
+      .unique();
+
     if (existing) return existing._id;
 
+    const now = Date.now();
     return await ctx.db.insert("users", {
       name: args.name || "Evenza User",
-      tokenIdentifier: `https://quiet-walleye-29.clerk.accounts.dev|${args.clerkUserId}`,
+      tokenIdentifier: args.tokenIdentifier,
       email: args.email || "",
-      profileImageUrl: undefined,
-      hasCompletedOnboarding: true,
+      profileImageUrl: args.profileImageUrl,
+      hasCompletedOnboarding: false,
       freeEventsCreated: 0,
       plan: "free",
       subscriptionStatus: "active",
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
+      createdAt: now,
+      updatedAt: now,
     });
   },
 });
-
 
 export const completeOnboarding = mutation({
   args: {
@@ -145,26 +119,34 @@ export const completeOnboarding = mutation({
       state: v.optional(v.string()),
       country: v.string(),
     }),
-    interests: v.array(v.string()),   //Min 3 interests
+    interests: v.array(v.string()), // Min 3 interests
   },
+  handler: async (ctx, args) => {
+    const { user } = await requireOrProvisionUser(ctx);
 
-  handler: async(ctx,args) => {
-    const user = await ctx.runQuery(internal.users.getCurrentUser);
+    if (!args.interests || args.interests.length < 3) {
+      throw new Error("Please select at least 3 interests to complete onboarding.");
+    }
 
     await ctx.db.patch(user._id, {
-      location: args.location,
+      location: {
+        city: args.location.city.trim(),
+        state: args.location.state?.trim(),
+        country: args.location.country.trim(),
+      },
       interests: args.interests,
       hasCompletedOnboarding: true,
       updatedAt: Date.now(),
     });
 
     return user._id;
-  }
-})
+  },
+});
 
-// Update user subscription plan (Server-Verified)
-export const updateSubscription = mutation({
+// Internal only: plan upgrades must strictly flow through verified Razorpay actions/webhooks
+export const updateSubscription = internalMutation({
   args: {
+    userId: v.id("users"),
     plan: v.union(v.literal("free"), v.literal("pro")),
     subscriptionStatus: v.optional(
       v.union(
@@ -176,12 +158,7 @@ export const updateSubscription = mutation({
     ),
   },
   handler: async (ctx, args) => {
-    const user = await ctx.runQuery(internal.users.getCurrentUser);
-    if (!user) {
-      throw new Error("Authentication required to update subscription");
-    }
-
-    await ctx.db.patch(user._id, {
+    await ctx.db.patch(args.userId, {
       plan: args.plan,
       subscriptionStatus: args.subscriptionStatus || "active",
       updatedAt: Date.now(),
@@ -210,8 +187,16 @@ export const addTeamMember = mutation({
     name: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const user = await ctx.runQuery(internal.users.getCurrentUser);
-    if (!user) throw new Error("Authentication required");
+    const { user } = await requireAuthenticatedUser(ctx);
+
+    const normalizedEmail = args.email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      throw new Error("Please enter a valid email address.");
+    }
+
+    if (user.email && normalizedEmail === user.email.trim().toLowerCase()) {
+      throw new Error("You cannot add yourself as a team member.");
+    }
 
     const currentMembers = user.teamMembers || [];
     const maxAllowed = user.plan === "pro" ? 3 : 1;
@@ -224,13 +209,17 @@ export const addTeamMember = mutation({
       );
     }
 
-    if (currentMembers.some((m) => m.email.toLowerCase() === args.email.toLowerCase())) {
+    if (currentMembers.some((m) => m.email.toLowerCase() === normalizedEmail)) {
       throw new Error("Member with this email is already added.");
     }
 
     const updated = [
       ...currentMembers,
-      { email: args.email, name: args.name, addedAt: Date.now() },
+      {
+        email: normalizedEmail,
+        name: args.name?.trim() || undefined,
+        addedAt: Date.now(),
+      },
     ];
 
     await ctx.db.patch(user._id, {
@@ -245,12 +234,12 @@ export const addTeamMember = mutation({
 export const removeTeamMember = mutation({
   args: { email: v.string() },
   handler: async (ctx, args) => {
-    const user = await ctx.runQuery(internal.users.getCurrentUser);
-    if (!user) throw new Error("Authentication required");
+    const { user } = await requireAuthenticatedUser(ctx);
 
+    const normalizedEmail = args.email.trim().toLowerCase();
     const currentMembers = user.teamMembers || [];
     const updated = currentMembers.filter(
-      (m) => m.email.toLowerCase() !== args.email.toLowerCase()
+      (m) => m.email.toLowerCase() !== normalizedEmail
     );
 
     await ctx.db.patch(user._id, {
@@ -266,11 +255,15 @@ export const removeTeamMember = mutation({
 export const followOrganizer = mutation({
   args: { organizerId: v.id("users") },
   handler: async (ctx, args) => {
-    const user = await ctx.runQuery(internal.users.getCurrentUser);
-    if (!user) throw new Error("Please sign in to follow organizers");
+    const { user } = await requireOrProvisionUser(ctx);
 
     if (user._id.toString() === args.organizerId.toString()) {
       throw new Error("You cannot follow yourself");
+    }
+
+    const targetOrganizer = await ctx.db.get(args.organizerId);
+    if (!targetOrganizer) {
+      throw new Error("Organizer not found.");
     }
 
     const existing = await ctx.db
@@ -297,8 +290,7 @@ export const followOrganizer = mutation({
 export const unfollowOrganizer = mutation({
   args: { organizerId: v.id("users") },
   handler: async (ctx, args) => {
-    const user = await ctx.runQuery(internal.users.getCurrentUser);
-    if (!user) throw new Error("Authentication required");
+    const { user } = await requireAuthenticatedUser(ctx);
 
     const existing = await ctx.db
       .query("organizerFollowers")
@@ -318,7 +310,7 @@ export const unfollowOrganizer = mutation({
 export const isFollowingOrganizer = query({
   args: { organizerId: v.id("users") },
   handler: async (ctx, args) => {
-    const user = await ctx.runQuery(internal.users.getCurrentUser);
+    const user = await getAuthenticatedUser(ctx);
     if (!user) return false;
 
     const existing = await ctx.db
@@ -344,14 +336,16 @@ export const getOrganizerFollowersCount = query({
   },
 });
 
-// Fetch user profile by Clerk User ID (for server-side rate-limiting and plan verification)
-export const getUserByClerkId = query({
+// Internal query only (never expose arbitrary user lookup by Clerk ID publicly)
+export const getUserByClerkId = internalQuery({
   args: { clerkUserId: v.string() },
   handler: async (ctx, args) => {
     if (!args.clerkUserId) return null;
     const users = await ctx.db.query("users").collect();
     const user = users.find(
-      (u) => u.tokenIdentifier.endsWith(args.clerkUserId) || u.tokenIdentifier === args.clerkUserId
+      (u) =>
+        u.tokenIdentifier.endsWith(`|${args.clerkUserId}`) ||
+        u.tokenIdentifier === args.clerkUserId
     );
     return user || null;
   },

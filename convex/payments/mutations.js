@@ -1,30 +1,14 @@
 import { v } from "convex/values";
-import { mutation, query, internalMutation, internalQuery } from "../_generated/server";
+import { query, internalMutation, internalQuery } from "../_generated/server";
+import { getAuthenticatedUser } from "../lib/auth";
 
 // -----------------------------------------------------------------
 // 1. Get user active subscription
 // -----------------------------------------------------------------
 export const getUserActiveSubscription = query({
-  args: { clerkUserId: v.optional(v.string()) },
-  handler: async (ctx, args) => {
-    let user = null;
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity) {
-      user = await ctx.db
-        .query("users")
-        .withIndex("by_token", (q) => q.eq("tokenIdentifier", identity.tokenIdentifier))
-        .unique();
-    }
-
-    if (!user && args?.clerkUserId) {
-      const users = await ctx.db.query("users").collect();
-      user = users.find(
-        (u) =>
-          u.tokenIdentifier.endsWith(args.clerkUserId) ||
-          u.tokenIdentifier === args.clerkUserId
-      );
-    }
-
+  args: {},
+  handler: async (ctx) => {
+    const user = await getAuthenticatedUser(ctx);
     if (!user) return null;
 
     const subscription = await ctx.db
@@ -43,30 +27,33 @@ export const getUserActiveSubscription = query({
   },
 });
 
+// Internal helper for server actions to fetch a user's active subscription
+export const getActiveSubscriptionByUserIdInternal = internalQuery({
+  args: { userId: v.id("users") },
+  handler: async (ctx, args) => {
+    const subscription = await ctx.db
+      .query("subscriptions")
+      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .filter((q) =>
+        q.or(
+          q.eq(q.field("status"), "active"),
+          q.eq(q.field("status"), "authenticated"),
+          q.eq(q.field("status"), "pending")
+        )
+      )
+      .first();
+
+    return subscription || null;
+  },
+});
+
 // -----------------------------------------------------------------
 // 2. Get user billing & payment history
 // -----------------------------------------------------------------
 export const getUserBillingHistory = query({
-  args: { clerkUserId: v.optional(v.string()) },
-  handler: async (ctx, args) => {
-    let user = null;
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity) {
-      user = await ctx.db
-        .query("users")
-        .withIndex("by_token", (q) => q.eq("tokenIdentifier", identity.tokenIdentifier))
-        .unique();
-    }
-
-    if (!user && args?.clerkUserId) {
-      const users = await ctx.db.query("users").collect();
-      user = users.find(
-        (u) =>
-          u.tokenIdentifier.endsWith(args.clerkUserId) ||
-          u.tokenIdentifier === args.clerkUserId
-      );
-    }
-
+  args: {},
+  handler: async (ctx) => {
+    const user = await getAuthenticatedUser(ctx);
     if (!user) return [];
 
     const payments = await ctx.db
@@ -164,6 +151,20 @@ export const updateSubscriptionStatus = internalMutation({
 
     if (!sub) return null;
 
+    // Prevent stale/out-of-order webhooks from reactivating an already terminated subscription
+    const isTerminated =
+      sub.status === "cancelled" ||
+      sub.status === "completed" ||
+      sub.status === "expired";
+    const isReactivating =
+      args.status === "active" ||
+      args.status === "authenticated" ||
+      args.status === "pending" ||
+      args.status === "created";
+    if (isTerminated && isReactivating) {
+      return { subscriptionId: sub._id, userId: sub.userId, plan: "free", ignoredStale: true };
+    }
+
     const now = Date.now();
     const patchData = {
       status: args.status,
@@ -227,6 +228,7 @@ export const recordVerifiedPayment = internalMutation({
     billingPeriodStart: v.optional(v.number()),
     billingPeriodEnd: v.optional(v.number()),
     failureReason: v.optional(v.string()),
+    refundedAt: v.optional(v.number()),
     paidAt: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
@@ -241,14 +243,32 @@ export const recordVerifiedPayment = internalMutation({
     const now = Date.now();
 
     if (existing) {
+      if (existing.userId.toString() !== args.userId.toString()) {
+        throw new Error("Payment ID already belongs to another user.");
+      }
+
+      // Never downgrade a refunded payment back to succeeded/pending on replay
+      if (existing.status === "refunded" && args.status !== "refunded") {
+        return existing._id;
+      }
+
       await ctx.db.patch(existing._id, {
         status: args.status,
         paymentMethod: args.paymentMethod || existing.paymentMethod,
+        providerOrderId: args.providerOrderId || existing.providerOrderId,
         invoiceNumber: args.invoiceNumber || existing.invoiceNumber,
         receiptUrl: args.receiptUrl || existing.receiptUrl,
         billingPeriodStart: args.billingPeriodStart || existing.billingPeriodStart,
         billingPeriodEnd: args.billingPeriodEnd || existing.billingPeriodEnd,
-        paidAt: args.status === "succeeded" ? (args.paidAt || now) : undefined,
+        failureReason: args.failureReason || existing.failureReason,
+        refundedAt:
+          args.status === "refunded"
+            ? args.refundedAt || existing.refundedAt || now
+            : existing.refundedAt,
+        paidAt:
+          args.status === "succeeded"
+            ? args.paidAt || existing.paidAt || now
+            : existing.paidAt,
         updatedAt: now,
       });
       return existing._id;
@@ -272,7 +292,8 @@ export const recordVerifiedPayment = internalMutation({
       billingPeriodStart: args.billingPeriodStart,
       billingPeriodEnd: args.billingPeriodEnd,
       failureReason: args.failureReason,
-      paidAt: args.status === "succeeded" ? (args.paidAt || now) : undefined,
+      refundedAt: args.status === "refunded" ? args.refundedAt || now : undefined,
+      paidAt: args.status === "succeeded" ? args.paidAt || now : undefined,
       createdAt: now,
       updatedAt: now,
     });
@@ -293,8 +314,58 @@ export const getProcessedWebhook = internalQuery({
 });
 
 // -----------------------------------------------------------------
-// 7. Internal Mutation: Record processed webhook (idempotency lock)
+// 7. Internal Mutation: Atomic webhook idempotency lock & status update
 // -----------------------------------------------------------------
+export const acquireWebhookLock = internalMutation({
+  args: {
+    eventId: v.string(),
+    eventType: v.string(),
+    summary: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const existing = await ctx.db
+      .query("processedWebhooks")
+      .withIndex("by_event_id", (q) => q.eq("eventId", args.eventId))
+      .unique();
+
+    if (existing) {
+      if (existing.status === "failed") {
+        await ctx.db.patch(existing._id, {
+          status: "processing",
+          processedAt: Date.now(),
+          summary: args.summary,
+        });
+        return { acquired: true, recordId: existing._id };
+      }
+      return { acquired: false, recordId: existing._id };
+    }
+
+    const recordId = await ctx.db.insert("processedWebhooks", {
+      eventId: args.eventId,
+      eventType: args.eventType,
+      processedAt: Date.now(),
+      status: "processing",
+      summary: args.summary,
+    });
+    return { acquired: true, recordId };
+  },
+});
+
+export const updateProcessedWebhookStatus = internalMutation({
+  args: {
+    recordId: v.id("processedWebhooks"),
+    status: v.string(),
+    summary: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.recordId, {
+      status: args.status,
+      processedAt: Date.now(),
+      ...(args.summary ? { summary: args.summary } : {}),
+    });
+  },
+});
+
 export const recordProcessedWebhook = internalMutation({
   args: {
     eventId: v.string(),
@@ -310,6 +381,18 @@ export const recordProcessedWebhook = internalMutation({
       status: args.status,
       summary: args.summary,
     });
+  },
+});
+
+export const getPaymentByProviderPaymentId = internalQuery({
+  args: { providerPaymentId: v.string() },
+  handler: async (ctx, args) => {
+    return await ctx.db
+      .query("payments")
+      .withIndex("by_provider_payment", (q) =>
+        q.eq("providerPaymentId", args.providerPaymentId)
+      )
+      .unique();
   },
 });
 
@@ -345,8 +428,8 @@ export const getSubscriptionByRazorpayId = internalQuery({
   },
 });
 
-// Helper Mutation: Cancel any pending/test subscription immediately
-export const cancelStuckSubscription = mutation({
+// Internal Helper Mutation: Cancel any pending/test subscription immediately
+export const cancelStuckSubscription = internalMutation({
   args: { razorpaySubscriptionId: v.string() },
   handler: async (ctx, args) => {
     const sub = await ctx.db
@@ -377,8 +460,8 @@ export const cancelStuckSubscription = mutation({
   },
 });
 
-// Helper Mutation: Insert or backfill a verified payment
-export const insertManualPayment = mutation({
+// Internal Helper Mutation: Insert or backfill a verified payment
+export const insertManualPayment = internalMutation({
   args: {
     userId: v.id("users"),
     providerPaymentId: v.string(),

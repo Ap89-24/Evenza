@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
+import { z } from "zod";
 import { generateTextWithAI } from "@/lib/ai-provider";
-import { checkRateLimit } from "@/lib/rate-limit";
+import { checkRateLimit, getRateLimitHeaders } from "@/lib/rate-limit";
 import { getCached, setCached, generateHash } from "@/lib/cache";
 import { getUserPlanServer } from "@/lib/user-subscription";
 
@@ -19,6 +20,23 @@ const MARKETING_FORMATS = {
 };
 
 const FREE_ALLOWED_FORMATS = ["instagram_post", "linkedin_post", "whatsapp_message"];
+
+const marketingRequestSchema = z.object({
+  formatType: z.enum(Object.keys(MARKETING_FORMATS)),
+  eventContext: z.object({
+    _id: z.string().max(64).nullish(),
+    title: z.string().max(200).nullish(),
+    description: z.string().max(10000).nullish(),
+    category: z.string().max(80).nullish(),
+    startDate: z.number().finite().nullish(),
+    city: z.string().max(120).nullish(),
+    venue: z.string().max(500).nullish(),
+    ticketType: z.enum(["free", "paid"]).nullish(),
+    ticketPrice: z.number().finite().min(0).max(1000000).nullish(),
+    capacity: z.number().finite().min(0).max(100000).nullish(),
+    registrationCount: z.number().finite().min(0).max(100000).nullish(),
+  }),
+});
 
 function generateFallbackMarketing({ formatType, title, description, category, formattedDate, city, venue, ticketType, ticketPrice, remainingCapacity, capacity }) {
   const priceText = ticketType === "free" ? "FREE Entry" : `₹${ticketPrice}`;
@@ -80,21 +98,16 @@ export async function POST(req) {
       );
     }
 
-    const { formatType, eventContext } = await req.json();
-
-    if (!formatType || !MARKETING_FORMATS[formatType]) {
+    const rawBody = await req.json().catch(() => null);
+    const parsedBody = marketingRequestSchema.safeParse(rawBody);
+    if (!parsedBody.success) {
       return NextResponse.json(
-        { error: "Invalid marketing format requested" },
+        { error: parsedBody.error.issues[0]?.message || "Invalid marketing request payload" },
         { status: 400 }
       );
     }
 
-    if (!eventContext) {
-      return NextResponse.json(
-        { error: "Event context is required for marketing generation" },
-        { status: 400 }
-      );
-    }
+    const { formatType, eventContext } = parsedBody.data;
 
     // 1. Server-side subscription plan check from Convex DB
     const userPlan = await getUserPlanServer(userId);
@@ -108,14 +121,14 @@ export async function POST(req) {
     }
 
     // 2. Redis Rate Limiting check
-    const rateLimit = await checkRateLimit(userId, isPro);
+    const rateLimit = await checkRateLimit(userId, isPro, "ai");
     if (!rateLimit.allowed) {
       return NextResponse.json(
         {
           success: false,
           error: "AI usage limit reached. Please try again later.",
         },
-        { status: 429 }
+        { status: 429, headers: getRateLimitHeaders(rateLimit) }
       );
     }
 
@@ -209,9 +222,9 @@ VIRAL COPYWRITING RULES:
 
     return NextResponse.json(responsePayload);
   } catch (error) {
-    console.error("Marketing AI Error:", error);
+    console.error("Marketing AI Error:", error?.message || error);
     return NextResponse.json(
-      { error: "Failed to generate marketing copy: " + error.message },
+      { error: "Failed to generate marketing copy. Please try again." },
       { status: 500 }
     );
   }

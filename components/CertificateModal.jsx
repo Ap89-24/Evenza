@@ -56,62 +56,72 @@ export default function CertificateModal({
       window.print();
       return;
     }
+    printWindow.opener = null;
 
     const isIvory = theme === "ivory";
     const bgColor = isIvory ? "#fafaf9" : "#09090b";
     const textColor = isIvory ? "#1c1917" : "#ffffff";
 
-    printWindow.document.write(`
-      <!DOCTYPE html>
-      <html>
-        <head>
-          <title>Certificate - ${attendee.attendeeName}</title>
-          <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700;800;900&family=Playfair+Display:ital,wght@0,400;0,600;0,700;1,400&family=Nunito:wght@400;500;600;700&display=swap">
-          <script src="https://cdn.tailwindcss.com"></script>
-          <style>
-            @page {
-              size: A4 landscape;
-              margin: 0;
-            }
-            html, body {
-              margin: 0 !important;
-              padding: 0 !important;
-              width: 100vw !important;
-              height: 100vh !important;
-              background-color: ${bgColor} !important;
-              color: ${textColor} !important;
-              -webkit-print-color-adjust: exact !important;
-              print-color-adjust: exact !important;
-              display: flex !important;
-              align-items: center !important;
-              justify-content: center !important;
-              overflow: hidden !important;
-            }
-            .cert-print-container {
-              width: 100% !important;
-              max-width: 1050px !important;
-              padding: 1.5rem !important;
-              box-sizing: border-box !important;
-            }
-            .clip-ribbon {
-              clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 80%, 0 100%);
-            }
-          </style>
-        </head>
-        <body>
-          <div class="cert-print-container">
-            ${certElement.outerHTML}
-          </div>
-          <script>
-            setTimeout(() => {
-              window.print();
-              setTimeout(() => { window.close(); }, 600);
-            }, 800);
-          </script>
-        </body>
-      </html>
-    `);
-    printWindow.document.close();
+    const doc = printWindow.document;
+    doc.open();
+    doc.write("<!DOCTYPE html><html><head></head><body></body></html>");
+    doc.close();
+    doc.title = `Certificate - ${String(attendee.attendeeName || "Attendee")}`;
+
+    // Clone existing compiled stylesheets into the print window (no external script tags)
+    document.querySelectorAll('link[rel="stylesheet"], style').forEach((node) => {
+      doc.head.appendChild(doc.importNode(node, true));
+    });
+
+    const fontsLink = doc.createElement("link");
+    fontsLink.rel = "stylesheet";
+    fontsLink.href =
+      "https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700;800;900&family=Playfair+Display:ital,wght@0,400;0,600;0,700;1,400&family=Nunito:wght@400;500;600;700&display=swap";
+    doc.head.appendChild(fontsLink);
+
+    const printStyle = doc.createElement("style");
+    printStyle.textContent = `
+      @page { size: A4 landscape; margin: 0; }
+      html, body {
+        margin: 0 !important;
+        padding: 0 !important;
+        width: 100vw !important;
+        height: 100vh !important;
+        background-color: ${bgColor} !important;
+        color: ${textColor} !important;
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        overflow: hidden !important;
+      }
+      .cert-print-container {
+        width: 100% !important;
+        max-width: 1050px !important;
+        padding: 1.5rem !important;
+        box-sizing: border-box !important;
+      }
+      .clip-ribbon {
+        clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 80%, 0 100%);
+      }
+    `;
+    doc.head.appendChild(printStyle);
+
+    const container = doc.createElement("div");
+    container.className = "cert-print-container";
+    const clonedCert = doc.importNode(certElement, true);
+    clonedCert.querySelectorAll("script").forEach((s) => s.remove());
+    container.appendChild(clonedCert);
+    doc.body.appendChild(container);
+
+    setTimeout(() => {
+      printWindow.focus();
+      printWindow.print();
+      setTimeout(() => {
+        printWindow.close();
+      }, 600);
+    }, 600);
   };
 
   // Theme Styles Configuration

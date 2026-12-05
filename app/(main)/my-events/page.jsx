@@ -20,15 +20,12 @@ const MY_EVENTS_PAGE_SIZE = 9;
 const MyEventPage = () => {
 
     const router = useRouter();
-    const { userId } = useAuth();
     const [showUpgradeModal, setShowUpgradeModal] = useState(false);
     const { data: currentUser } = useConvexQuery(
-      api.users.getCurrentUser,
-      userId ? { clerkUserId: userId } : {}
+      api.users.getCurrentUser
     );
     const { data: events, isLoading } = useConvexQuery(
-      api.events.getEventsByOrg,
-      userId ? { clerkUserId: userId } : {}
+      api.events.getEventsByOrg
     );
     const { mutate: deleteEvent } = useConvexMutation(api.events.deleteEvent);
 
@@ -80,7 +77,7 @@ const MyEventPage = () => {
     }
 
     try {
-      await deleteEvent({ eventId, clerkUserId: userId });
+      await deleteEvent({ eventId });
       toast.success("Event deleted successfully");
     } catch (error) {
       toast.error(error.message || "Failed to delete event");

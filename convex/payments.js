@@ -1,15 +1,16 @@
 import { v } from "convex/values";
-import { mutation, query } from "./_generated/server";
-import { internal } from "./_generated/api";
+import { internalMutation, query } from "./_generated/server";
+import { getAuthenticatedUser } from "./lib/auth";
 
 const generateInvoiceNumber = () => {
   const randomPart = Math.random().toString(36).substring(2, 8).toUpperCase();
   return `INV-${Date.now()}-${randomPart}`;
 };
 
-// Record a billing plan payment and activate the user's plan atomically
-export const recordPlanPayment = mutation({
+// Internal-only legacy payment recorder (never expose publicly to prevent free Pro upgrades)
+export const recordPlanPayment = internalMutation({
   args: {
+    userId: v.id("users"),
     plan: v.union(v.literal("free"), v.literal("pro")),
     billingCycle: v.optional(v.union(v.literal("monthly"), v.literal("yearly"))),
     amount: v.number(),
@@ -33,11 +34,6 @@ export const recordPlanPayment = mutation({
     failureReason: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const user = await ctx.runQuery(internal.users.getCurrentUser);
-    if (!user) {
-      throw new Error("Authentication required to complete payment");
-    }
-
     if (args.amount < 0) {
       throw new Error("Invalid payment amount");
     }
@@ -51,7 +47,7 @@ export const recordPlanPayment = mutation({
     const invoiceNumber = args.invoiceNumber || generateInvoiceNumber();
 
     const paymentId = await ctx.db.insert("payments", {
-      userId: user._id,
+      userId: args.userId,
       plan: args.plan,
       billingCycle,
       amount: args.amount,
@@ -73,7 +69,7 @@ export const recordPlanPayment = mutation({
     });
 
     if (status === "succeeded") {
-      await ctx.db.patch(user._id, {
+      await ctx.db.patch(args.userId, {
         plan: args.plan,
         subscriptionStatus: "active",
         updatedAt: now,
@@ -89,10 +85,11 @@ export const recordPlanPayment = mutation({
   },
 });
 
-// Fetch billing payment history for the current user
+// Fetch billing payment history strictly for the verified authenticated user
 export const getMyPayments = query({
+  args: {},
   handler: async (ctx) => {
-    const user = await ctx.runQuery(internal.users.getCurrentUser);
+    const user = await getAuthenticatedUser(ctx);
     if (!user) {
       return [];
     }

@@ -1,9 +1,38 @@
 import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
+import { z } from "zod";
 import { generateTextWithAI } from "@/lib/ai-provider";
-import { checkRateLimit } from "@/lib/rate-limit";
+import { checkRateLimit, getRateLimitHeaders } from "@/lib/rate-limit";
 import { getCached, setCached, generateHash } from "@/lib/cache";
 import { getUserPlanServer } from "@/lib/user-subscription";
+
+const copilotRequestSchema = z.object({
+  prompt: z
+    .string()
+    .trim()
+    .min(1, "Prompt is required")
+    .max(2000, "Prompt must be 2,000 characters or fewer"),
+  eventContext: z.object({
+    _id: z.string().max(64).nullish(),
+    title: z.string().max(200).nullish(),
+    category: z.string().max(80).nullish(),
+    startDate: z.number().finite().nullish(),
+    endDate: z.number().finite().nullish(),
+    city: z.string().max(120).nullish(),
+    venue: z.string().max(500).nullish(),
+    capacity: z.number().finite().min(0).max(100000).nullish(),
+    ticketType: z.enum(["free", "paid"]).nullish(),
+    ticketPrice: z.number().finite().min(0).max(1000000).nullish(),
+    totalRegistrations: z.number().finite().min(0).max(100000).nullish(),
+    checkedInCount: z.number().finite().min(0).max(100000).nullish(),
+    pendingCount: z.number().finite().min(0).max(100000).nullish(),
+    totalRevenue: z.number().finite().min(0).max(1000000000).nullish(),
+    checkedInRate: z.number().finite().min(0).max(100).nullish(),
+    hoursUntilEvent: z.number().finite().nullish(),
+    isEventToday: z.boolean().nullish(),
+    isEventPast: z.boolean().nullish(),
+  }),
+});
 
 function generateFallbackCopilotAnswer(prompt, context) {
   const lower = prompt.toLowerCase();
@@ -61,21 +90,16 @@ export async function POST(req) {
       );
     }
 
-    const { prompt, eventContext } = await req.json();
-
-    if (!prompt || !prompt.trim()) {
+    const rawBody = await req.json().catch(() => null);
+    const parsedBody = copilotRequestSchema.safeParse(rawBody);
+    if (!parsedBody.success) {
       return NextResponse.json(
-        { error: "Prompt is required" },
+        { error: parsedBody.error.issues[0]?.message || "Invalid Copilot request payload" },
         { status: 400 }
       );
     }
 
-    if (!eventContext) {
-      return NextResponse.json(
-        { error: "Event context is required for Copilot" },
-        { status: 400 }
-      );
-    }
+    const { prompt, eventContext } = parsedBody.data;
 
     // 1. Server-side Pro entitlement check from Convex DB
     const userPlan = await getUserPlanServer(userId);
@@ -89,14 +113,14 @@ export async function POST(req) {
     }
 
     // 2. Redis Rate Limiting check
-    const rateLimit = await checkRateLimit(userId, isPro);
+    const rateLimit = await checkRateLimit(userId, isPro, "ai");
     if (!rateLimit.allowed) {
       return NextResponse.json(
         {
           success: false,
           error: "AI usage limit reached. Please try again later.",
         },
-        { status: 429 }
+        { status: 429, headers: getRateLimitHeaders(rateLimit) }
       );
     }
 
@@ -185,9 +209,9 @@ INSTRUCTIONS:
 
     return NextResponse.json(responsePayload);
   } catch (error) {
-    console.error("AI Copilot Error:", error);
+    console.error("AI Copilot Error:", error?.message || error);
     return NextResponse.json(
-      { error: "Failed to query AI Copilot: " + error.message },
+      { error: "Failed to query AI Copilot. Please try again." },
       { status: 500 }
     );
   }

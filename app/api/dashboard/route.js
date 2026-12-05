@@ -1,19 +1,20 @@
 import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
+import { z } from "zod";
 import { getCached, setCached } from "@/lib/cache";
+import { checkRateLimit, getRateLimitHeaders } from "@/lib/rate-limit";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "@/convex/_generated/api";
 
 const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
-let convexClient = null;
-
-if (convexUrl) {
-  convexClient = new ConvexHttpClient(convexUrl);
-}
+const eventIdSchema = z
+  .string()
+  .trim()
+  .regex(/^[a-zA-Z0-9_-]{8,64}$/, "Invalid eventId format");
 
 export async function GET(req) {
   try {
-    const { userId } = await auth();
+    const { userId, getToken } = await auth();
     if (!userId) {
       return NextResponse.json(
         { error: "Authentication required" },
@@ -21,15 +22,25 @@ export async function GET(req) {
       );
     }
 
-    const { searchParams } = new URL(req.url);
-    const eventId = searchParams.get("eventId");
-
-    if (!eventId) {
+    const rateLimit = await checkRateLimit(userId, false, "dashboard");
+    if (!rateLimit.allowed) {
       return NextResponse.json(
-        { error: "eventId search parameter is required" },
+        { error: "Rate limit exceeded. Please try again later." },
+        { status: 429, headers: getRateLimitHeaders(rateLimit) }
+      );
+    }
+
+    const { searchParams } = new URL(req.url);
+    const parsedEventId = eventIdSchema.safeParse(searchParams.get("eventId"));
+
+    if (!parsedEventId.success) {
+      return NextResponse.json(
+        { error: "Valid eventId search parameter is required" },
         { status: 400 }
       );
     }
+
+    const eventId = parsedEventId.data;
 
     // Redis Cache Key format (User & Event isolated for privacy)
     const analyticsCacheKey = `event:${userId}:${eventId}:analytics`;
@@ -41,15 +52,26 @@ export async function GET(req) {
       return NextResponse.json(cachedData);
     }
 
-    if (!convexClient) {
+    if (!convexUrl) {
       return NextResponse.json(
         { error: "Convex client not initialized" },
         { status: 500 }
       );
     }
 
+    const token = await getToken({ template: "convex" });
+    if (!token) {
+      return NextResponse.json(
+        { error: "Convex auth token unavailable" },
+        { status: 401 }
+      );
+    }
+
+    const client = new ConvexHttpClient(convexUrl);
+    client.setAuth(token);
+
     // 2. Fallback / Source of truth query to Convex DB
-    const dashboardData = await convexClient.query(api.dashboard.getEventDashboard, {
+    const dashboardData = await client.query(api.dashboard.getEventDashboard, {
       eventId,
     });
 
@@ -66,9 +88,9 @@ export async function GET(req) {
 
     return NextResponse.json(dashboardData);
   } catch (error) {
-    console.error("Dashboard API Error:", error.message);
+    console.error("Dashboard API Error:", error?.message || error);
     return NextResponse.json(
-      { error: "Failed to fetch dashboard analytics: " + error.message },
+      { error: "Failed to fetch dashboard analytics." },
       { status: 500 }
     );
   }

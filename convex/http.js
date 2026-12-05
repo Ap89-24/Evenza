@@ -35,22 +35,33 @@ http.route({
       );
     }
 
+    if (rawBody.length > 1024 * 1024) {
+      return new Response(
+        JSON.stringify({ error: "Webhook payload too large." }),
+        {
+          status: 413,
+          headers: { "Content-Type": "application/json" },
+        }
+      );
+    }
+
     try {
       const result = await ctx.runAction(internal.payments.webhooks.processWebhookEvent, {
         rawBody,
         signature,
       });
 
-      return new Response(JSON.stringify({ received: true, result }), {
+      return new Response(JSON.stringify({ received: true, status: result?.status }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       });
     } catch (err) {
       console.error("Razorpay webhook verification error:", err.message);
+      const isSignatureError = err.message?.toLowerCase().includes("signature");
       return new Response(
-        JSON.stringify({ error: "Webhook verification failed: " + err.message }),
+        JSON.stringify({ error: "Webhook verification failed." }),
         {
-          status: 400,
+          status: isSignatureError ? 401 : 400,
           headers: { "Content-Type": "application/json" },
         }
       );

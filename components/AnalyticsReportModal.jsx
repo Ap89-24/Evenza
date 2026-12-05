@@ -61,50 +61,54 @@ export default function AnalyticsReportModal({
       window.print();
       return;
     }
+    printWindow.opener = null;
 
-    printWindow.document.write(`
-      <!DOCTYPE html>
-      <html>
-        <head>
-          <title>Executive Analytics Report - ${event.title}</title>
-          <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Nunito:wght@400;600;700;800&display=swap">
-          <script src="https://cdn.tailwindcss.com"></script>
-          <style>
-            @page {
-              size: A4 portrait;
-              margin: 15mm;
-            }
-            body {
-              margin: 0 !important;
-              padding: 0 !important;
-              background-color: #ffffff !important;
-              color: #09090b !important;
-              font-family: 'Nunito', sans-serif !important;
-              -webkit-print-color-adjust: exact !important;
-              print-color-adjust: exact !important;
-            }
-            .report-box {
-              width: 100% !important;
-              max-width: 900px !important;
-              margin: 0 auto !important;
-              padding: 1.5rem !important;
-            }
-          </style>
-        </head>
-        <body>
-          <div class="report-box">
-            ${reportElement.outerHTML}
-          </div>
-          <script>
-            setTimeout(() => {
-              window.print();
-              setTimeout(() => { window.close(); }, 600);
-            }, 800);
-          </script>
-        </body>
-      </html>
-    `);
-    printWindow.document.close();
+    const doc = printWindow.document;
+    doc.open();
+    doc.write("<!DOCTYPE html><html><head></head><body></body></html>");
+    doc.close();
+    doc.title = `Executive Analytics Report - ${String(event.title || "Event")}`;
+
+    // Clone existing compiled stylesheets into the print window (no external script tags)
+    document.querySelectorAll('link[rel="stylesheet"], style').forEach((node) => {
+      doc.head.appendChild(doc.importNode(node, true));
+    });
+
+    const printStyle = doc.createElement("style");
+    printStyle.textContent = `
+      @page { size: A4 portrait; margin: 15mm; }
+      body {
+        margin: 0 !important;
+        padding: 0 !important;
+        background-color: #ffffff !important;
+        color: #09090b !important;
+        font-family: 'Nunito', sans-serif !important;
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+      .report-box {
+        width: 100% !important;
+        max-width: 900px !important;
+        margin: 0 auto !important;
+        padding: 1.5rem !important;
+      }
+    `;
+    doc.head.appendChild(printStyle);
+
+    const container = doc.createElement("div");
+    container.className = "report-box";
+    const clonedReport = doc.importNode(reportElement, true);
+    clonedReport.querySelectorAll("script").forEach((s) => s.remove());
+    container.appendChild(clonedReport);
+    doc.body.appendChild(container);
+
+    setTimeout(() => {
+      printWindow.focus();
+      printWindow.print();
+      setTimeout(() => {
+        printWindow.close();
+      }, 600);
+    }, 500);
   };
 
   return (
