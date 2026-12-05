@@ -21,10 +21,9 @@ const Header = () => {
 
   const { showOnboarding, handleOnboardingComplete, handleOnboardingSkip } = useOnboarding();
 
-  const { has, userId } = useAuth();
+  const { has } = useAuth();
   const { data: currentUser } = useConvexQuery(
-    api.users.getCurrentUser,
-    userId ? { clerkUserId: userId } : {}
+    api.users.getCurrentUser
   );
   const hasPro = currentUser?.plan === "pro" || has?.({ plan: "pro" });
 

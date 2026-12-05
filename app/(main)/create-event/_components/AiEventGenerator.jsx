@@ -13,9 +13,11 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { Loader2, Sparkle, Sparkles } from "lucide-react";
 import { useState } from "react";
+import { useAuth } from "@clerk/nextjs";
 import { toast } from "sonner";
 
 export function AiEventGenerator({ onEventGenerated }) {
+    const { getToken } = useAuth();
 
     const [isOpen , setIsOpen] = useState(false);
     const [prompt , setPrompt] = useState("");
@@ -29,14 +31,25 @@ export function AiEventGenerator({ onEventGenerated }) {
         setLoading(true);
 
         try {
+            const token = await getToken().catch(() => null);
+            const headers = {
+                "Content-Type": "application/json",
+                ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            };
+
             const response = await fetch("/api/generate-event" , {
                 method: "POST",
-                headers: {"Content-Type": "application/json"},
+                credentials: "include",
+                headers,
                 body: JSON.stringify({prompt}),
             });
 
             const data = await response.json();
             if (!response.ok || data?.error || !data?.title) {
+                if (response.status === 401) {
+                    toast.error("Your session expired. Please refresh or sign in again.");
+                    return;
+                }
                 throw new Error(data?.error || "Failed to generate event details.");
             }
 
@@ -46,7 +59,7 @@ export function AiEventGenerator({ onEventGenerated }) {
             setPrompt("");
         } catch (error) {
             toast.error(error?.message || "Failed to generate Event. Please try again.");
-            console.error(error);
+            console.warn("AI event generation error:", error?.message || error);
         }
         finally{
             setLoading(false);

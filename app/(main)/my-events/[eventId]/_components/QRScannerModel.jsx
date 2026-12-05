@@ -168,7 +168,6 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
         const response = await checkInAttendee({
           qrCode: cleanCode,
           eventId: eventId,
-          clerkUserId: userId,
           markAsPaid: false,
         });
 
@@ -233,7 +232,7 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
         setIsProcessingCheckIn(false);
       }
     },
-    [checkInAttendee, eventId, userId, soundEnabled, stopScanner]
+    [checkInAttendee, eventId, soundEnabled, stopScanner]
   );
 
   // Confirm offline payment collected at venue gate
@@ -244,7 +243,6 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
       const res = await checkInAttendee({
         qrCode: scannedResult.qrCode,
         eventId: eventId,
-        clerkUserId: userId,
         markAsPaid: true,
         amountPaid: Number(amountToCollect),
         paymentMethod: paymentMethod,

@@ -116,6 +116,18 @@ const EventPage = () => {
     setShowRegistrationModal(true);
   };
 
+  const toSafeHttpUrl = (value) => {
+    if (!value || typeof value !== "string") return null;
+    try {
+      const parsed = new URL(value.trim());
+      return parsed.protocol === "https:" || parsed.protocol === "http:"
+        ? parsed.toString()
+        : null;
+    } catch {
+      return null;
+    }
+  };
+
   const getGoogleCalendarUrl = () => {
     if (!event) return "#";
     const title = encodeURIComponent(event.title);
@@ -414,14 +426,19 @@ const EventPage = () => {
                       {event.address && <p className="text-xs text-gray-400">{event.address}</p>}
                     </div>
 
-                    {event.venue && (
-                      <Button variant="outline" size="sm" asChild className="gap-2 text-xs border-zinc-800 text-purple-300 hover:text-white shrink-0 w-full sm:w-auto">
-                        <a href={event.venue} target="_blank" rel="noopener noreferrer">
-                          <Navigation className="w-3.5 h-3.5 text-purple-400" />
-                          Directions <ExternalLink className="w-3 h-3" />
-                        </a>
-                      </Button>
-                    )}
+                    {(() => {
+                      const safeVenueUrl = toSafeHttpUrl(event.venue);
+                      return safeVenueUrl ? (
+                        <Button variant="outline" size="sm" asChild className="gap-2 text-xs border-zinc-800 text-purple-300 hover:text-white shrink-0 w-full sm:w-auto">
+                          <a href={safeVenueUrl} target="_blank" rel="noopener noreferrer">
+                            <Navigation className="w-3.5 h-3.5 text-purple-400" />
+                            Directions <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </Button>
+                      ) : event.venue ? (
+                        <span className="text-xs text-gray-400">{event.venue}</span>
+                      ) : null;
+                    })()}
                   </div>
                 </div>
               </CardContent>

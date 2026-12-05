@@ -66,7 +66,6 @@ const AttendeeCard = ({ registration, onGenerateCertificate, isPro = false }) =>
     try {
       const result = await checkInAttendee({
         qrCode: registration.qrCode,
-        clerkUserId: userId,
       });
       if (result.success) {
         toast.success("Attendee checked in successfully");
@@ -87,7 +86,6 @@ const AttendeeCard = ({ registration, onGenerateCertificate, isPro = false }) =>
         amountPaid: Number(amountPaid),
         paymentMethod: paymentMethod,
         paymentNotes: notes || undefined,
-        clerkUserId: userId,
       });
       toast.success("Payment recorded at venue!");
       setShowPayModal(false);
@@ -110,7 +108,6 @@ const AttendeeCard = ({ registration, onGenerateCertificate, isPro = false }) =>
         registrationId: registration._id,
         newStatus: correctStatus,
         reason: correctionReason,
-        clerkUserId: userId,
       });
       toast.success("Payment status corrected.");
       setShowCorrectionModal(false);

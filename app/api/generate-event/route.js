@@ -1,9 +1,18 @@
 import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
+import { z } from "zod";
 import { generateTextWithAI } from "@/lib/ai-provider";
-import { checkRateLimit } from "@/lib/rate-limit";
+import { checkRateLimit, getRateLimitHeaders } from "@/lib/rate-limit";
 import { getCached, setCached, generateHash } from "@/lib/cache";
 import { getUserPlanServer } from "@/lib/user-subscription";
+
+const generateEventRequestSchema = z.object({
+  prompt: z
+    .string()
+    .trim()
+    .min(3, "Prompt must be at least 3 characters")
+    .max(2000, "Prompt must be 2,000 characters or fewer"),
+});
 
 export async function POST(req) {
   try {
@@ -15,28 +24,30 @@ export async function POST(req) {
       );
     }
 
-    const { prompt } = await req.json();
-
-    if (!prompt || !prompt.trim()) {
+    const rawBody = await req.json().catch(() => null);
+    const parsedBody = generateEventRequestSchema.safeParse(rawBody);
+    if (!parsedBody.success) {
       return NextResponse.json(
-        { error: "Prompt is required" },
+        { error: parsedBody.error.issues[0]?.message || "Invalid request payload" },
         { status: 400 }
       );
     }
+
+    const { prompt } = parsedBody.data;
 
     // 1. Determine user subscription plan from Convex backend
     const userPlan = await getUserPlanServer(userId);
     const isPro = userPlan === "pro";
 
     // 2. Enforce Redis Rate Limiting
-    const rateLimit = await checkRateLimit(userId, isPro);
+    const rateLimit = await checkRateLimit(userId, isPro, "ai");
     if (!rateLimit.allowed) {
       return NextResponse.json(
         {
           success: false,
           error: "AI usage limit reached. Please try again later.",
         },
-        { status: 429 }
+        { status: 429, headers: getRateLimitHeaders(rateLimit) }
       );
     }
 
@@ -156,9 +167,9 @@ Rules:
 
     return NextResponse.json(eventData);
   } catch (error) {
-    console.error("Error in generating event: ", error);
+    console.error("Error in generating event:", error?.message || error);
     return NextResponse.json(
-      { error: "Failed to generate event: " + error.message },
+      { error: "Failed to generate event details. Please try again." },
       { status: 500 }
     );
   }

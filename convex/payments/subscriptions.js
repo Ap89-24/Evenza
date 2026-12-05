@@ -2,7 +2,7 @@
 
 import { v } from "convex/values";
 import { action } from "../_generated/server";
-import { internal, api } from "../_generated/api";
+import { internal } from "../_generated/api";
 import Razorpay from "razorpay";
 
 // Initialize Razorpay client securely with environment variables
@@ -41,35 +41,27 @@ export const getPublicRazorpayKey = action({
 // -------------------------------------------------------------
 export const createProSubscription = action({
   args: {
-    clerkUserId: v.optional(v.string()),
     userEmail: v.optional(v.string()),
     userName: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    // 1. Authenticate user from Clerk token or fallback to clerkUserId
+    // 1. Authenticate user strictly from verified Clerk JWT identity
     const identity = await ctx.auth.getUserIdentity();
-    let user = null;
-    let clerkUserId = args.clerkUserId;
+    if (!identity || !identity.tokenIdentifier) {
+      throw new Error("Authentication required. Please sign in to upgrade to Evenza Pro.");
+    }
 
-    if (identity) {
-      user = await ctx.runQuery(internal.payments.mutations.getUserByToken, {
+    let user = await ctx.runQuery(internal.payments.mutations.getUserByToken, {
+      tokenIdentifier: identity.tokenIdentifier,
+    });
+
+    // Auto-provision user record using verified identity claims if not yet synced to Convex
+    if (!user) {
+      const newUserId = await ctx.runMutation(internal.users.provisionFromVerifiedIdentity, {
         tokenIdentifier: identity.tokenIdentifier,
-      });
-      clerkUserId = identity.subject;
-    }
-
-    if (!user && clerkUserId) {
-      user = await ctx.runQuery(api.users.getUserByClerkId, {
-        clerkUserId: clerkUserId,
-      });
-    }
-
-    // Auto-provision user record if signed in via Clerk but not yet synced to Convex
-    if (!user && clerkUserId) {
-      const newUserId = await ctx.runMutation(internal.users.storeOrUpdateDevUser, {
-        clerkUserId: clerkUserId,
-        email: args.userEmail || "",
-        name: args.userName || "Evenza User",
+        email: identity.email || args.userEmail || "",
+        name: identity.name || args.userName || "Evenza User",
+        profileImageUrl: identity.pictureUrl || undefined,
       });
       user = await ctx.runQuery(internal.payments.mutations.getUserById, { userId: newUserId });
     }
@@ -77,6 +69,8 @@ export const createProSubscription = action({
     if (!user) {
       throw new Error("Authentication required. Please sign in to upgrade to Evenza Pro.");
     }
+
+    const clerkUserId = identity.subject || identity.tokenIdentifier;
 
     // 2. Prevent duplicate active subscriptions
     if (user.plan === "pro" && user.subscriptionStatus === "active") {
@@ -148,25 +142,16 @@ export const cancelProSubscription = action({
   args: {
     razorpaySubscriptionId: v.optional(v.string()),
     cancelImmediately: v.optional(v.boolean()),
-    clerkUserId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
-    let user = null;
-    let clerkUserId = args.clerkUserId;
-
-    if (identity) {
-      user = await ctx.runQuery(internal.payments.mutations.getUserByToken, {
-        tokenIdentifier: identity.tokenIdentifier,
-      });
-      clerkUserId = identity.subject;
+    if (!identity || !identity.tokenIdentifier) {
+      throw new Error("Authentication required.");
     }
 
-    if (!user && clerkUserId) {
-      user = await ctx.runQuery(api.users.getUserByClerkId, {
-        clerkUserId: clerkUserId,
-      });
-    }
+    const user = await ctx.runQuery(internal.payments.mutations.getUserByToken, {
+      tokenIdentifier: identity.tokenIdentifier,
+    });
 
     if (!user) {
       throw new Error("Authentication required.");
@@ -179,10 +164,13 @@ export const cancelProSubscription = action({
         internal.payments.mutations.getSubscriptionByRazorpayId,
         { razorpaySubscriptionId: args.razorpaySubscriptionId }
       );
+      if (!subscription) {
+        throw new Error("Subscription not found.");
+      }
     } else {
       subscription = await ctx.runQuery(
-        api.payments.mutations.getUserActiveSubscription,
-        { clerkUserId }
+        internal.payments.mutations.getActiveSubscriptionByUserIdInternal,
+        { userId: user._id }
       );
     }
 
@@ -194,12 +182,27 @@ export const cancelProSubscription = action({
     if (subscription && subscription.razorpaySubscriptionId) {
       const subId = subscription.razorpaySubscriptionId;
       if (!subId.startsWith("sub_dev_test_")) {
+        const razorpay = getRazorpayInstance();
         try {
-          const razorpay = getRazorpayInstance();
           // Passing false as 2nd parameter cancels immediately in Razorpay
           await razorpay.subscriptions.cancel(subId, false);
         } catch (err) {
-          console.warn("Razorpay API cancel warning:", err.message);
+          // Verify whether subscription is still active on Razorpay before continuing
+          let remoteSub = null;
+          try {
+            remoteSub = await razorpay.subscriptions.fetch(subId);
+          } catch {
+            remoteSub = null;
+          }
+          const alreadyInactiveRemotely =
+            remoteSub &&
+            ["cancelled", "completed", "expired", "created", "halted"].includes(remoteSub.status);
+          if (!alreadyInactiveRemotely) {
+            throw new Error(
+              `Unable to cancel subscription with Razorpay right now: ${err.message}`
+            );
+          }
+          console.warn("Razorpay API cancel note (already inactive):", err.message);
         }
       }
 
@@ -232,14 +235,42 @@ export const cancelProSubscription = action({
 export const syncSubscriptionStatus = action({
   args: {
     razorpaySubscriptionId: v.string(),
-    clerkUserId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity || !identity.tokenIdentifier) {
+      throw new Error("Authentication required.");
+    }
+
+    const user = await ctx.runQuery(internal.payments.mutations.getUserByToken, {
+      tokenIdentifier: identity.tokenIdentifier,
+    });
+
+    if (!user) {
+      throw new Error("Authentication required.");
+    }
+
+    const subscription = await ctx.runQuery(
+      internal.payments.mutations.getSubscriptionByRazorpayId,
+      { razorpaySubscriptionId: args.razorpaySubscriptionId }
+    );
+
+    if (!subscription || subscription.userId.toString() !== user._id.toString()) {
+      throw new Error("Unauthorized: Subscription does not belong to the authenticated user.");
+    }
+
     const razorpay = getRazorpayInstance();
     const subData = await razorpay.subscriptions.fetch(args.razorpaySubscriptionId);
 
     if (!subData) {
       throw new Error("Subscription not found on Razorpay.");
+    }
+
+    if (subData.plan_id && subscription.razorpayPlanId && subData.plan_id !== subscription.razorpayPlanId) {
+      throw new Error("Subscription plan mismatch detected.");
+    }
+    if (subData.notes?.userId && String(subData.notes.userId) !== String(user._id)) {
+      throw new Error("Unauthorized: Subscription ownership mismatch.");
     }
 
     const statusMap = {
@@ -264,6 +295,15 @@ export const syncSubscriptionStatus = action({
       endedAt: subData.ended_at ? subData.ended_at * 1000 : undefined,
     });
 
-    return { status: mappedStatus, subData };
+    return {
+      status: mappedStatus,
+      subData: {
+        id: subData.id,
+        status: subData.status,
+        current_start: subData.current_start,
+        current_end: subData.current_end,
+        ended_at: subData.ended_at,
+      },
+    };
   },
 });

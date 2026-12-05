@@ -1,14 +1,14 @@
 "use node";
 
 import { v } from "convex/values";
-import { action } from "../_generated/server";
+import { internalAction } from "../_generated/server";
 import { internal } from "../_generated/api";
 import crypto from "crypto";
 
 // -------------------------------------------------------------
 // Action: Process Incoming Razorpay Webhook Event Idempotently
 // -------------------------------------------------------------
-export const processWebhookEvent = action({
+export const processWebhookEvent = internalAction({
   args: {
     rawBody: v.string(),
     signature: v.string(),
@@ -25,10 +25,11 @@ export const processWebhookEvent = action({
       .update(args.rawBody)
       .digest("hex");
 
-    const isValid = crypto.timingSafeEqual(
-      Buffer.from(expectedSignature, "utf-8"),
-      Buffer.from(args.signature, "utf-8")
-    );
+    const expectedBuf = Buffer.from(expectedSignature, "utf-8");
+    const receivedBuf = Buffer.from(args.signature, "utf-8");
+    const isValid =
+      expectedBuf.length === receivedBuf.length &&
+      crypto.timingSafeEqual(expectedBuf, receivedBuf);
 
     if (!isValid) {
       throw new Error("Invalid Razorpay webhook signature. Request rejected.");
@@ -49,132 +50,336 @@ export const processWebhookEvent = action({
       throw new Error("Missing event ID or event type in webhook payload.");
     }
 
-    // 3. Idempotency Check: Prevent duplicate webhook processing
-    const alreadyProcessed = await ctx.runQuery(
-      internal.payments.mutations.getProcessedWebhook,
-      { eventId }
+    // 3. Atomic Idempotency Lock: Prevent duplicate/concurrent webhook processing
+    const lock = await ctx.runMutation(
+      internal.payments.mutations.acquireWebhookLock,
+      {
+        eventId,
+        eventType,
+        summary: `Received ${eventType} at ${new Date().toISOString()}`,
+      }
     );
 
-    if (alreadyProcessed) {
+    if (!lock?.acquired) {
       return { status: "duplicate_skipped", eventId };
     }
 
-    // Lock event in processedWebhooks
-    await ctx.runMutation(internal.payments.mutations.recordProcessedWebhook, {
-      eventId,
-      eventType,
-      status: "processing",
-      summary: `Received ${eventType} at ${new Date().toISOString()}`,
-    });
+    const recordId = lock.recordId;
 
-    // 4. Handle Specific Razorpay Subscription Events
-    const subEntity = event?.payload?.subscription?.entity;
-    const paymentEntity = event?.payload?.payment?.entity;
+    try {
+      // 4. Extract Razorpay Entities
+      const subEntity = event?.payload?.subscription?.entity;
+      const paymentEntity = event?.payload?.payment?.entity;
+      const invoiceEntity = event?.payload?.invoice?.entity;
+      const refundEntity = event?.payload?.refund?.entity;
 
-    if (!subEntity || !subEntity.id) {
-      // Not a subscription event (ignore ticket or unrelated events)
-      return { status: "ignored_non_subscription", eventType };
-    }
+      const razorpaySubId =
+        subEntity?.id ||
+        paymentEntity?.subscription_id ||
+        invoiceEntity?.subscription_id ||
+        paymentEntity?.notes?.subscription_id;
 
-    const razorpaySubId = subEntity.id;
-    const currentPeriodStart = subEntity.current_start ? subEntity.current_start * 1000 : undefined;
-    const currentPeriodEnd = subEntity.current_end ? subEntity.current_end * 1000 : undefined;
-    const endedAt = subEntity.ended_at ? subEntity.ended_at * 1000 : undefined;
+      const currentPeriodStart = subEntity?.current_start
+        ? subEntity.current_start * 1000
+        : undefined;
+      const currentPeriodEnd = subEntity?.current_end
+        ? subEntity.current_end * 1000
+        : undefined;
+      const endedAt = subEntity?.ended_at ? subEntity.ended_at * 1000 : undefined;
 
-    switch (eventType) {
-      case "subscription.authenticated":
-        await ctx.runMutation(internal.payments.mutations.updateSubscriptionStatus, {
-          razorpaySubscriptionId: razorpaySubId,
-          status: "authenticated",
-          currentPeriodStart,
-          currentPeriodEnd,
-        });
-        break;
+      let outcomeStatus = "processed_successfully";
 
-      case "subscription.activated":
-        await ctx.runMutation(internal.payments.mutations.updateSubscriptionStatus, {
-          razorpaySubscriptionId: razorpaySubId,
-          status: "active",
-          currentPeriodStart,
-          currentPeriodEnd,
-          cancelAtCycleEnd: false,
-        });
-        break;
+      switch (eventType) {
+        case "subscription.authenticated":
+          if (!razorpaySubId) {
+            outcomeStatus = "ignored_missing_subscription";
+            break;
+          }
+          await ctx.runMutation(internal.payments.mutations.updateSubscriptionStatus, {
+            razorpaySubscriptionId: razorpaySubId,
+            status: "authenticated",
+            currentPeriodStart,
+            currentPeriodEnd,
+          });
+          break;
 
-      case "subscription.charged":
-        // Recurring charge succeeded
-        await ctx.runMutation(internal.payments.mutations.updateSubscriptionStatus, {
-          razorpaySubscriptionId: razorpaySubId,
-          status: "active",
-          currentPeriodStart,
-          currentPeriodEnd,
-        });
+        case "subscription.activated":
+          if (!razorpaySubId) {
+            outcomeStatus = "ignored_missing_subscription";
+            break;
+          }
+          if (subEntity?.status && subEntity.status !== "active") {
+            outcomeStatus = "ignored_inactive_subscription";
+            break;
+          }
+          await ctx.runMutation(internal.payments.mutations.updateSubscriptionStatus, {
+            razorpaySubscriptionId: razorpaySubId,
+            status: "active",
+            currentPeriodStart,
+            currentPeriodEnd,
+            cancelAtCycleEnd: false,
+          });
+          break;
 
-        // Record the recurring payment if payment entity exists
-        if (paymentEntity && paymentEntity.id) {
+        case "subscription.charged": {
+          if (!razorpaySubId) {
+            outcomeStatus = "ignored_missing_subscription";
+            break;
+          }
+          if (
+            subEntity?.status &&
+            ["cancelled", "completed", "expired", "halted"].includes(subEntity.status)
+          ) {
+            outcomeStatus = "ignored_terminated_subscription";
+            break;
+          }
+
+          await ctx.runMutation(internal.payments.mutations.updateSubscriptionStatus, {
+            razorpaySubscriptionId: razorpaySubId,
+            status: "active",
+            currentPeriodStart,
+            currentPeriodEnd,
+            cancelAtCycleEnd: false,
+          });
+
+          if (paymentEntity && paymentEntity.id) {
+            const subscription = await ctx.runQuery(
+              internal.payments.mutations.getSubscriptionByRazorpayId,
+              { razorpaySubscriptionId: razorpaySubId }
+            );
+
+            if (subscription) {
+              const isConfirmedCharge =
+                !paymentEntity.status ||
+                ["captured", "authorized"].includes(paymentEntity.status);
+              const paymentAmountInr = paymentEntity.amount
+                ? Number(paymentEntity.amount) / 100
+                : 1999;
+
+              await ctx.runMutation(internal.payments.mutations.recordVerifiedPayment, {
+                userId: subscription.userId,
+                amount: paymentAmountInr,
+                currency: paymentEntity.currency || "INR",
+                status: isConfirmedCharge ? "succeeded" : "failed",
+                providerPaymentId: paymentEntity.id,
+                providerSubscriptionId: razorpaySubId,
+                providerOrderId: paymentEntity.order_id || undefined,
+                paymentProvider: "razorpay",
+                paymentType: "subscription_monthly",
+                paymentMethod: paymentEntity.method || "card",
+                invoiceNumber: paymentEntity.invoice_id || invoiceEntity?.id || undefined,
+                receiptUrl: paymentEntity.receipt || undefined,
+                billingPeriodStart: currentPeriodStart,
+                billingPeriodEnd: currentPeriodEnd,
+                failureReason: isConfirmedCharge
+                  ? undefined
+                  : paymentEntity.error_description || paymentEntity.error_reason || "Payment not captured",
+                paidAt: paymentEntity.created_at ? paymentEntity.created_at * 1000 : undefined,
+              });
+            }
+          }
+          break;
+        }
+
+        case "payment.captured": {
+          if (!razorpaySubId || !paymentEntity?.id) {
+            outcomeStatus = "ignored_non_subscription";
+            break;
+          }
           const subscription = await ctx.runQuery(
             internal.payments.mutations.getSubscriptionByRazorpayId,
             { razorpaySubscriptionId: razorpaySubId }
           );
-
-          if (subscription) {
+          if (!subscription) {
+            outcomeStatus = "ignored_unknown_subscription";
+            break;
+          }
+          if (
+            paymentEntity.currency === "INR" &&
+            Number(paymentEntity.amount) === 199900
+          ) {
             await ctx.runMutation(internal.payments.mutations.recordVerifiedPayment, {
               userId: subscription.userId,
-              amount: paymentEntity.amount ? paymentEntity.amount / 100 : 999,
-              currency: paymentEntity.currency || "INR",
+              amount: Number(paymentEntity.amount) / 100,
+              currency: paymentEntity.currency,
               status: "succeeded",
               providerPaymentId: paymentEntity.id,
               providerSubscriptionId: razorpaySubId,
+              providerOrderId: paymentEntity.order_id || undefined,
+              paymentProvider: "razorpay",
+              paymentType: "subscription_monthly",
               paymentMethod: paymentEntity.method || "card",
-              invoiceNumber: paymentEntity.invoice_id,
-              billingPeriodStart: currentPeriodStart,
-              billingPeriodEnd: currentPeriodEnd,
+              invoiceNumber: paymentEntity.invoice_id || undefined,
+              receiptUrl: paymentEntity.receipt || undefined,
+              paidAt: paymentEntity.created_at ? paymentEntity.created_at * 1000 : undefined,
             });
           }
+          break;
         }
-        break;
 
-      case "subscription.pending":
-        // Payment failed or is pending retry
-        await ctx.runMutation(internal.payments.mutations.updateSubscriptionStatus, {
-          razorpaySubscriptionId: razorpaySubId,
-          status: "pending",
-        });
-        break;
+        case "payment.failed":
+        case "invoice.payment_failed": {
+          if (!paymentEntity?.id) {
+            outcomeStatus = "ignored_missing_payment";
+            break;
+          }
+          const existingPayment = await ctx.runQuery(
+            internal.payments.mutations.getPaymentByProviderPaymentId,
+            { providerPaymentId: paymentEntity.id }
+          );
+          const subscription = razorpaySubId
+            ? await ctx.runQuery(
+                internal.payments.mutations.getSubscriptionByRazorpayId,
+                { razorpaySubscriptionId: razorpaySubId }
+              )
+            : null;
+          const targetUserId = subscription?.userId || existingPayment?.userId;
+          const targetSubId =
+            razorpaySubId || existingPayment?.providerSubscriptionId || "";
 
-      case "subscription.halted":
-        // Retries exhausted, downgrade user to free
-        await ctx.runMutation(internal.payments.mutations.updateSubscriptionStatus, {
-          razorpaySubscriptionId: razorpaySubId,
-          status: "halted",
-          endedAt: Date.now(),
-        });
-        break;
+          if (!targetUserId) {
+            outcomeStatus = "ignored_non_subscription";
+            break;
+          }
 
-      case "subscription.cancelled":
-        // Subscription cancelled
-        await ctx.runMutation(internal.payments.mutations.updateSubscriptionStatus, {
-          razorpaySubscriptionId: razorpaySubId,
-          status: "cancelled",
-          cancelAtCycleEnd: true,
-          endedAt: endedAt || Date.now(),
-        });
-        break;
+          await ctx.runMutation(internal.payments.mutations.recordVerifiedPayment, {
+            userId: targetUserId,
+            amount: paymentEntity.amount ? Number(paymentEntity.amount) / 100 : 1999,
+            currency: paymentEntity.currency || "INR",
+            status: "failed",
+            providerPaymentId: paymentEntity.id,
+            providerSubscriptionId: targetSubId,
+            providerOrderId: paymentEntity.order_id || undefined,
+            paymentProvider: "razorpay",
+            paymentType: "subscription_monthly",
+            paymentMethod: paymentEntity.method || "card",
+            invoiceNumber: paymentEntity.invoice_id || invoiceEntity?.id || undefined,
+            failureReason:
+              paymentEntity.error_description ||
+              paymentEntity.error_reason ||
+              "Payment authorization or capture failed.",
+          });
+          break;
+        }
 
-      case "subscription.completed":
-        // End of subscription tenure
-        await ctx.runMutation(internal.payments.mutations.updateSubscriptionStatus, {
-          razorpaySubscriptionId: razorpaySubId,
-          status: "completed",
-          endedAt: endedAt || Date.now(),
-        });
-        break;
+        case "refund.processed":
+        case "refund.created":
+        case "payment.refunded": {
+          const refundedPaymentId = refundEntity?.payment_id || paymentEntity?.id;
+          if (!refundedPaymentId) {
+            outcomeStatus = "ignored_missing_payment";
+            break;
+          }
+          const existingPayment = await ctx.runQuery(
+            internal.payments.mutations.getPaymentByProviderPaymentId,
+            { providerPaymentId: refundedPaymentId }
+          );
+          if (!existingPayment) {
+            outcomeStatus = "ignored_unknown_payment";
+            break;
+          }
 
-      default:
-        console.log(`Unhandled subscription event: ${eventType}`);
-        break;
+          const refundTimestamp = refundEntity?.created_at
+            ? refundEntity.created_at * 1000
+            : Date.now();
+
+          await ctx.runMutation(internal.payments.mutations.recordVerifiedPayment, {
+            userId: existingPayment.userId,
+            amount: existingPayment.amount,
+            currency: existingPayment.currency,
+            status: "refunded",
+            providerPaymentId: existingPayment.providerPaymentId,
+            providerSubscriptionId: existingPayment.providerSubscriptionId || razorpaySubId || "",
+            paymentProvider: "razorpay",
+            paymentType: "subscription_monthly",
+            paymentMethod: existingPayment.paymentMethod,
+            refundedAt: refundTimestamp,
+          });
+
+          const refundAmountPaise = Number(refundEntity?.amount || 0);
+          const isFullRefund =
+            !refundAmountPaise || refundAmountPaise >= existingPayment.amount * 100;
+          const subIdToDowngrade =
+            existingPayment.providerSubscriptionId || razorpaySubId;
+          if (isFullRefund && subIdToDowngrade) {
+            await ctx.runMutation(internal.payments.mutations.updateSubscriptionStatus, {
+              razorpaySubscriptionId: subIdToDowngrade,
+              status: "cancelled",
+              cancelAtCycleEnd: false,
+              endedAt: refundTimestamp,
+            });
+          }
+          break;
+        }
+
+        case "subscription.pending":
+          if (!razorpaySubId) {
+            outcomeStatus = "ignored_missing_subscription";
+            break;
+          }
+          await ctx.runMutation(internal.payments.mutations.updateSubscriptionStatus, {
+            razorpaySubscriptionId: razorpaySubId,
+            status: "pending",
+          });
+          break;
+
+        case "subscription.halted":
+          if (!razorpaySubId) {
+            outcomeStatus = "ignored_missing_subscription";
+            break;
+          }
+          await ctx.runMutation(internal.payments.mutations.updateSubscriptionStatus, {
+            razorpaySubscriptionId: razorpaySubId,
+            status: "halted",
+            endedAt: Date.now(),
+          });
+          break;
+
+        case "subscription.cancelled":
+          if (!razorpaySubId) {
+            outcomeStatus = "ignored_missing_subscription";
+            break;
+          }
+          await ctx.runMutation(internal.payments.mutations.updateSubscriptionStatus, {
+            razorpaySubscriptionId: razorpaySubId,
+            status: "cancelled",
+            cancelAtCycleEnd: Boolean(subEntity?.cancel_at_cycle_end),
+            endedAt: endedAt || Date.now(),
+          });
+          break;
+
+        case "subscription.completed":
+          if (!razorpaySubId) {
+            outcomeStatus = "ignored_missing_subscription";
+            break;
+          }
+          await ctx.runMutation(internal.payments.mutations.updateSubscriptionStatus, {
+            razorpaySubscriptionId: razorpaySubId,
+            status: "completed",
+            endedAt: endedAt || Date.now(),
+          });
+          break;
+
+        default:
+          outcomeStatus = "ignored_unhandled_event";
+          console.log(`Unhandled Razorpay webhook event: ${eventType}`);
+          break;
+      }
+
+      await ctx.runMutation(internal.payments.mutations.updateProcessedWebhookStatus, {
+        recordId,
+        status: "processed",
+        summary: `${eventType}: ${outcomeStatus}`,
+      });
+
+      return { status: outcomeStatus, eventId, eventType };
+    } catch (procErr) {
+      await ctx.runMutation(internal.payments.mutations.updateProcessedWebhookStatus, {
+        recordId,
+        status: "failed",
+        summary: `${eventType} failed: ${procErr.message}`,
+      });
+      throw procErr;
     }
-
-    return { status: "processed_successfully", eventId, eventType };
   },
 });

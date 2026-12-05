@@ -25,18 +25,14 @@ export default function BillingPage() {
   const [customDomainInput, setCustomDomainInput] = useState("");
 
   const { data: currentUser, isLoading } = useConvexQuery(
-    api.users.getCurrentUser,
-    user?.id ? { clerkUserId: user.id } : {}
+    api.users.getCurrentUser
   );
   const { data: activeSubscription } = useConvexQuery(
-    api.payments.mutations.getUserActiveSubscription,
-    user?.id ? { clerkUserId: user.id } : {}
+    api.payments.mutations.getUserActiveSubscription
   );
   const { data: billingHistory } = useConvexQuery(
-    api.payments.mutations.getUserBillingHistory,
-    user?.id ? { clerkUserId: user.id } : {}
+    api.payments.mutations.getUserBillingHistory
   );
-  const { mutate: updateSubscription } = useConvexMutation(api.users.updateSubscription);
   const { mutate: addTeamMember } = useConvexMutation(api.users.addTeamMember);
   const { mutate: removeTeamMember } = useConvexMutation(api.users.removeTeamMember);
   const cancelSubscriptionAction = useAction(api.payments.subscriptions.cancelProSubscription);
@@ -97,7 +93,6 @@ export default function BillingPage() {
       const result = await cancelSubscriptionAction({
         razorpaySubscriptionId: activeSubscription?.razorpaySubscriptionId,
         cancelImmediately: true,
-        clerkUserId: user?.id,
       });
       toast.success(result.message || "Your subscription has been cancelled immediately.");
     } catch (error) {
