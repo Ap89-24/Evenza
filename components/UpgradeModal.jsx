@@ -16,10 +16,12 @@ import { useAction } from "convex/react";
 import { useUser } from "@clerk/nextjs";
 import { api } from "@/convex/_generated/api";
 import { loadRazorpayCheckoutScript } from "@/lib/razorpay";
+import CheckoutConsentCheckbox from "./CheckoutConsentCheckbox";
 import { toast } from "sonner";
 
 const UpgradeModal = ({ isOpen, onClose, trigger = "limit" }) => {
   const [upgrading, setUpgrading] = useState(false);
+  const [acceptedPolicies, setAcceptedPolicies] = useState(false);
   const { user } = useUser();
   const { data: currentUser } = useConvexQuery(
     api.users.getCurrentUser,
@@ -31,6 +33,13 @@ const UpgradeModal = ({ isOpen, onClose, trigger = "limit" }) => {
   const isPro = currentUser?.plan === "pro";
 
   const handleUpgrade = async () => {
+    if (!acceptedPolicies) {
+      toast.error(
+        "Please read and agree to the Terms & Conditions and Refund & Cancellation Policy."
+      );
+      return;
+    }
+
     try {
       setUpgrading(true);
 
@@ -148,7 +157,15 @@ const UpgradeModal = ({ isOpen, onClose, trigger = "limit" }) => {
   };
 
   return (
-    <Dialog open={isOpen} onOpenChange={onClose}>
+    <Dialog
+      open={isOpen}
+      onOpenChange={(open) => {
+        if (!open) {
+          setAcceptedPolicies(false);
+          onClose?.();
+        }
+      }}
+    >
       <DialogContent className="sm:max-w-3xl bg-zinc-950 border-purple-500/30 text-white max-h-[90vh] overflow-y-auto p-6 md:p-8">
         <DialogHeader className="text-center space-y-3">
           <div className="mx-auto w-12 h-12 rounded-2xl bg-gradient-to-tr from-purple-600 to-pink-500 flex items-center justify-center shadow-lg shadow-purple-500/30">
@@ -280,10 +297,17 @@ const UpgradeModal = ({ isOpen, onClose, trigger = "limit" }) => {
                   </p>
                 </div>
 
+                <CheckoutConsentCheckbox
+                  id="pro-checkout-consent"
+                  checked={acceptedPolicies}
+                  onChange={setAcceptedPolicies}
+                  disabled={upgrading}
+                />
+
                 <Button
                   onClick={handleUpgrade}
-                  disabled={upgrading}
-                  className="w-full py-6 bg-gradient-to-r from-purple-600 via-pink-600 to-orange-500 hover:from-purple-500 hover:to-orange-400 text-white font-bold rounded-xl shadow-lg shadow-purple-500/25 transition-all duration-300 cursor-pointer"
+                  disabled={upgrading || !acceptedPolicies}
+                  className="w-full py-6 bg-gradient-to-r from-purple-600 via-pink-600 to-orange-500 hover:from-purple-500 hover:to-orange-400 disabled:opacity-50 text-white font-bold rounded-xl shadow-lg shadow-purple-500/25 transition-all duration-300 cursor-pointer"
                 >
                   {upgrading ? (
                     <>

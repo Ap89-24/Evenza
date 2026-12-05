@@ -20,6 +20,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Badge } from "@/components/ui/badge";
+import CheckoutConsentCheckbox from "@/components/CheckoutConsentCheckbox";
 
 export default function RegisterModal({ event, isOpen, onClose }) {
   const router = useRouter();
@@ -29,6 +30,7 @@ export default function RegisterModal({ event, isOpen, onClose }) {
     user?.primaryEmailAddress?.emailAddress || ""
   );
   const [ticketQuantity, setTicketQuantity] = useState(1);
+  const [acceptedPolicies, setAcceptedPolicies] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
 
   const [selectedTicketId, setSelectedTicketId] = useState(
@@ -55,6 +57,13 @@ export default function RegisterModal({ event, isOpen, onClose }) {
       return;
     }
 
+    if (!acceptedPolicies) {
+      toast.error(
+        "Please read and agree to the Terms & Conditions and Refund & Cancellation Policy."
+      );
+      return;
+    }
+
     try {
       await registerForEvent({
         eventId: event._id,
@@ -66,6 +75,7 @@ export default function RegisterModal({ event, isOpen, onClose }) {
       });
 
       setIsSuccess(true);
+      setAcceptedPolicies(false);
       toast.success("Booking confirmed! 🎉");
     } catch (error) {
       toast.error(error.message || "Registration failed");
@@ -140,7 +150,15 @@ export default function RegisterModal({ event, isOpen, onClose }) {
 
   // Registration form
   return (
-    <Dialog open={isOpen} onOpenChange={onClose}>
+    <Dialog
+      open={isOpen}
+      onOpenChange={(open) => {
+        if (!open) {
+          setAcceptedPolicies(false);
+          onClose?.();
+        }
+      }}
+    >
       <DialogContent className="sm:max-w-md bg-zinc-950 border-purple-500/30 text-white max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="text-xl font-bold text-white">Reserve Tickets</DialogTitle>
@@ -252,6 +270,13 @@ export default function RegisterModal({ event, isOpen, onClose }) {
             </div>
           </div>
 
+          <CheckoutConsentCheckbox
+            id="ticket-checkout-consent"
+            checked={acceptedPolicies}
+            onChange={setAcceptedPolicies}
+            disabled={isLoading}
+          />
+
           {/* Actions */}
           <div className="flex gap-2 pt-2">
             <Button
@@ -265,8 +290,8 @@ export default function RegisterModal({ event, isOpen, onClose }) {
             </Button>
             <Button
               type="submit"
-              className="flex-1 gap-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 text-white font-semibold cursor-pointer shadow-md shadow-purple-600/30"
-              disabled={isLoading}
+              className="flex-1 gap-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 disabled:opacity-50 text-white font-semibold cursor-pointer shadow-md shadow-purple-600/30"
+              disabled={isLoading || !acceptedPolicies}
             >
               {isLoading ? (
                 <>
