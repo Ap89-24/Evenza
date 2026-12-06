@@ -13,6 +13,7 @@ import { shadesOfPurple } from "@clerk/themes";
 import { Toaster } from "@/components/ui/sonner";
 import { LEGAL_NAV_LINKS } from "@/lib/site-config";
 import AdvancedPageTransition from "@/components/AdvancedPageTransition";
+import { Analytics } from "@vercel/analytics/next";
 
 export const metadata = {
   metadataBase: new URL("https://evenzza.in"),
@@ -147,6 +148,7 @@ export default function RootLayout({ children }) {
             </ConvexClientProvider>
           </ClerkProvider>
         </ThemeProvider>
+        <Analytics />
       </body>
     </html>
   );
