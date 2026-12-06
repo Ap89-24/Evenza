@@ -15,8 +15,16 @@ import { LEGAL_NAV_LINKS } from "@/lib/site-config";
 import AdvancedPageTransition from "@/components/AdvancedPageTransition";
 
 export const metadata = {
-  title: "AI-Events-Organizer",
+  title: "Evenza",
   description: "Discover and create AI-powered amazing events with ease.",
+  icons: {
+    icon: [
+      { url: "/evenza-icon.png", type: "image/png" },
+      { url: "/favicon.ico", type: "image/x-icon" },
+    ],
+    shortcut: "/favicon.ico",
+    apple: "/evenza-icon.png",
+  },
 };
 
 export default function RootLayout({ children }) {
