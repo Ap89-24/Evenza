@@ -4,9 +4,12 @@ import LegalPageShell from "@/components/LegalPageShell";
 import { SITE_CONFIG } from "@/lib/site-config";
 
 export const metadata = {
-  title: "Terms & Conditions | Evenza",
+  title: "Terms & Conditions",
   description:
     "Terms and Conditions governing attendee bookings, event organisers, accounts, QR-code tickets, and Evenza Pro monthly subscriptions.",
+  alternates: {
+    canonical: "/terms",
+  },
 };
 
 export default function TermsPage() {

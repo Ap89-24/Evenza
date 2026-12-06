@@ -4,9 +4,12 @@ import LegalPageShell from "@/components/LegalPageShell";
 import { SITE_CONFIG } from "@/lib/site-config";
 
 export const metadata = {
-  title: "Disclaimer | Evenza",
+  title: "Disclaimer",
   description:
     "Platform disclaimer clarifying the responsibilities of Evenza versus independent Event Organizers, AI-generated content, and offline venue payments.",
+  alternates: {
+    canonical: "/disclaimer",
+  },
 };
 
 export default function DisclaimerPage() {

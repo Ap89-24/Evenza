@@ -4,9 +4,12 @@ import LegalPageShell from "@/components/LegalPageShell";
 import { SITE_CONFIG } from "@/lib/site-config";
 
 export const metadata = {
-  title: "Privacy Policy | Evenza",
+  title: "Privacy Policy",
   description:
     "How Evenza collects, uses, stores, and protects personal data across Clerk authentication, Convex database, Razorpay Pro billing, and Upstash Redis.",
+  alternates: {
+    canonical: "/privacy",
+  },
 };
 
 export default function PrivacyPage() {

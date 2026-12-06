@@ -4,9 +4,12 @@ import LegalPageShell from "@/components/LegalPageShell";
 import { SITE_CONFIG } from "@/lib/site-config";
 
 export const metadata = {
-  title: "Refund & Cancellation Policy | Evenza",
+  title: "Refund & Cancellation Policy",
   description:
     "Clear refund, cancellation, postponement, duplicate payment, and reconciliation policies for Evenza Pro subscriptions and Pay-at-Venue event tickets.",
+  alternates: {
+    canonical: "/refund-policy",
+  },
 };
 
 const POLICY_MATRIX = [
