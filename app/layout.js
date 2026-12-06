@@ -14,6 +14,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { LEGAL_NAV_LINKS } from "@/lib/site-config";
 import AdvancedPageTransition from "@/components/AdvancedPageTransition";
 import { Analytics } from "@vercel/analytics/next";
+import { GoogleAnalytics } from "@next/third-parties/google";
 
 export const metadata = {
   metadataBase: new URL("https://evenzza.in"),
@@ -149,6 +150,11 @@ export default function RootLayout({ children }) {
           </ClerkProvider>
         </ThemeProvider>
         <Analytics />
+        {process.env.NEXT_PUBLIC_GA_ID && (
+          <GoogleAnalytics
+            gaId={process.env.NEXT_PUBLIC_GA_ID}
+          />
+        )}
       </body>
     </html>
   );
