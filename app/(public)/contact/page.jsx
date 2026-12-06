@@ -4,9 +4,12 @@ import LegalPageShell from "@/components/LegalPageShell";
 import { SITE_CONFIG } from "@/lib/site-config";
 
 export const metadata = {
-  title: "Contact Us | Evenza",
+  title: "Contact Us",
   description:
     "Official support contact details, phone number, registered address, and grievance redressal for Evenza.",
+  alternates: {
+    canonical: "/contact",
+  },
 };
 
 export default function ContactPage() {

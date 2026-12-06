@@ -15,8 +15,50 @@ import { LEGAL_NAV_LINKS } from "@/lib/site-config";
 import AdvancedPageTransition from "@/components/AdvancedPageTransition";
 
 export const metadata = {
-  title: "Evenza",
-  description: "Discover and create AI-powered amazing events with ease.",
+  metadataBase: new URL("https://evenzza.in"),
+  title: {
+    default: "Evenza — AI-Powered Event Management & Ticketing",
+    template: "%s | Evenza",
+  },
+  description:
+    "Discover, create, and manage events effortlessly with Evenza — AI-powered event generation, instant QR ticketing, and organizer analytics.",
+  alternates: {
+    canonical: "/",
+  },
+  robots: {
+    index: true,
+    follow: true,
+  },
+  openGraph: {
+    type: "website",
+    siteName: "Evenza",
+    locale: "en_IN",
+    url: "/",
+    title: "Evenza — AI-Powered Event Management & Ticketing",
+    description:
+      "Discover, create, and manage events effortlessly with Evenza — AI-powered event generation, instant QR ticketing, and organizer analytics.",
+    images: [
+      {
+        url: "/opengraph-image.png",
+        width: 1200,
+        height: 630,
+        alt: "Evenza — AI-Powered Event Management Platform",
+      },
+      {
+        url: "/evenza-logo.png",
+        width: 3200,
+        height: 1120,
+        alt: "Evenza Logo",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Evenza — AI-Powered Event Management & Ticketing",
+    description:
+      "Discover, create, and manage events effortlessly with Evenza — AI-powered event generation, instant QR ticketing, and organizer analytics.",
+    images: ["/opengraph-image.png"],
+  },
   icons: {
     icon: [
       { url: "/evenza-icon.png", type: "image/png" },
