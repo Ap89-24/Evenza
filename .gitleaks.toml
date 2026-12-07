@@ -1,0 +1,5 @@
+[allowlist]
+description = "Allow SonarQube project identifiers"
+paths = [
+       '''sonar-project\.properties'''
+]
