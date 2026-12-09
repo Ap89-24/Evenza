@@ -2,11 +2,11 @@ import { withSentryConfig } from "@sentry/nextjs/config";
 /** @type {import('next').NextConfig} */
 const contentSecurityPolicy = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://*.clerk.accounts.dev https://clerk.evenzza.in https://*.evenzza.in https://checkout.razorpay.com https://unpkg.com",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://*.clerk.accounts.dev https://clerk.evenzza.in https://*.evenzza.in https://checkout.razorpay.com https://unpkg.com https://www.googletagmanager.com https://va.vercel-scripts.com",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' data: https://fonts.gstatic.com https://r2cdn.perplexity.ai",
-  "img-src 'self' data: blob: https://img.clerk.com https://images.unsplash.com https://*.convex.cloud https://*.convex.site https://api.qrserver.com https://cdn.razorpay.com",
-  "connect-src 'self' https://*.convex.cloud wss://*.convex.cloud https://*.convex.site https://*.clerk.accounts.dev https://clerk.evenzza.in https://*.clerk.com https://api.razorpay.com https://lumberjack.razorpay.com https://api.unsplash.com https://*.sentry.io https://*.ingest.us.sentry.io",
+  "img-src 'self' data: blob: https://img.clerk.com https://images.unsplash.com https://*.convex.cloud https://*.convex.site https://api.qrserver.com https://cdn.razorpay.com https://www.google-analytics.com https://*.google-analytics.com https://*.googletagmanager.com",
+  "connect-src 'self' https://*.convex.cloud wss://*.convex.cloud https://*.convex.site https://*.clerk.accounts.dev https://clerk.evenzza.in https://*.clerk.com https://api.razorpay.com https://lumberjack.razorpay.com https://api.unsplash.com https://*.sentry.io https://*.ingest.us.sentry.io https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com https://vitals.vercel-insights.com",
   "frame-src 'self' https://*.clerk.accounts.dev https://clerk.evenzza.in https://api.razorpay.com https://checkout.razorpay.com https://challenges.cloudflare.com",
   "worker-src 'self' blob:",
   "object-src 'none'",
