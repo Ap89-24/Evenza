@@ -19,6 +19,7 @@ import {
   ShieldCheck,
   Award,
   Navigation,
+  UserCheck,
   UserPlus,
   Zap,
   Check,
@@ -32,10 +33,12 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { api } from "@/convex/_generated/api";
 import { useConvexQuery } from "@/hooks/use-convex-query";
+import { useConvexAuth, useMutation, useQuery } from "convex/react";
 import { getCategoryIcon, getCategoryLabel } from "@/lib/data";
 import { useUser } from "@clerk/clerk-react";
 import { toast } from "sonner";
 import RegisterModal from "./_components/Register-modal";
+import FollowedHostsDialog from "@/components/FollowedHostsDialog";
 
 const EventPage = () => {
   const params = useParams();
@@ -44,7 +47,9 @@ const EventPage = () => {
 
   const [showRegistrationModal, setShowRegistrationModal] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
-  const [following, setFollowing] = useState(false);
+  const [showFollowedHostsModal, setShowFollowedHostsModal] = useState(false);
+  const [isUpdatingFollow, setIsUpdatingFollow] = useState(false);
+  const { isAuthenticated } = useConvexAuth();
 
   const slug = Array.isArray(params.slug) ? params.slug[0] : params.slug;
 
@@ -57,6 +62,60 @@ const EventPage = () => {
     api.registrations.checkRegistration,
     event?._id ? { eventId: event._id } : "skip"
   );
+
+  const currentUser = useQuery(
+    api.users.getCurrentUser,
+    isAuthenticated ? {} : "skip"
+  );
+  const isFollowingHost = useQuery(
+    api.users.isFollowingOrganizer,
+    isAuthenticated && event?.organizerId
+      ? { organizerId: event.organizerId }
+      : "skip"
+  );
+  const followersCount = useQuery(
+    api.users.getOrganizerFollowersCount,
+    event?.organizerId ? { organizerId: event.organizerId } : "skip"
+  );
+  const myFollowedHosts = useQuery(
+    api.users.getMyFollowedOrganizers,
+    isAuthenticated ? {} : "skip"
+  );
+
+  const followOrganizer = useMutation(api.users.followOrganizer);
+  const unfollowOrganizer = useMutation(api.users.unfollowOrganizer);
+
+  const following = Boolean(isFollowingHost);
+  const isOwnHost =
+    Boolean(currentUser?._id && event?.organizerId) &&
+    currentUser._id === event.organizerId;
+
+  const handleToggleFollow = async () => {
+    if (!user || !isAuthenticated) {
+      toast.error("Please sign in to follow hosts");
+      return;
+    }
+    if (!event?.organizerId) return;
+    if (isOwnHost) {
+      toast.info("You cannot follow yourself as the organizer.");
+      return;
+    }
+
+    try {
+      setIsUpdatingFollow(true);
+      if (following) {
+        await unfollowOrganizer({ organizerId: event.organizerId });
+        toast.info(`Unfollowed ${event.organizerName}`);
+      } else {
+        await followOrganizer({ organizerId: event.organizerId });
+        toast.success(`You are now following ${event.organizerName}! 🎉`);
+      }
+    } catch (err) {
+      toast.error(err?.message || "Could not update follow status.");
+    } finally {
+      setIsUpdatingFollow(false);
+    }
+  };
 
   // Live Countdown State
   const [timeLeft, setTimeLeft] = useState({
@@ -155,6 +214,7 @@ const EventPage = () => {
   const isOrganizer = user?.id === event.organizerId;
   const remainingCapacity = Math.max(0, event.capacity - event.registrationCount);
   const capacityPct = Math.min(100, Math.round((event.registrationCount / event.capacity) * 100));
+  const safeCompanyLogo = toSafeHttpUrl(event.companyLogo || event.customBranding?.logoUrl);
 
   // Dynamic Theme Color Calculation from Organizer Subscription Customization
   const activeThemeColor = event?.customBranding?.brandColor || event?.themeColor || "#9333ea";
@@ -221,10 +281,24 @@ const EventPage = () => {
             )}
           </div>
 
-          {/* Main Event Title */}
-          <h1 className="text-2xl sm:text-4xl lg:text-6xl font-extrabold tracking-tight text-white leading-[1.15] relative z-10">
-            {event.title}
-          </h1>
+          {/* Main Event Title & Optional Circular Company Logo */}
+          <div className="flex items-center gap-3.5 sm:gap-5 relative z-10">
+            {safeCompanyLogo && (
+              <Avatar className="w-14 h-14 sm:w-16 sm:h-16 md:w-20 md:h-20 border-2 border-white/25 bg-zinc-900 shadow-xl shrink-0">
+                <AvatarImage
+                  src={safeCompanyLogo}
+                  alt={`${event.organizerName || event.title} logo`}
+                  className="object-cover"
+                />
+                <AvatarFallback className="bg-purple-900 text-white font-bold text-lg">
+                  {event.organizerName?.charAt(0).toUpperCase() || "E"}
+                </AvatarFallback>
+              </Avatar>
+            )}
+            <h1 className="text-2xl sm:text-4xl lg:text-6xl font-extrabold tracking-tight text-white leading-[1.15] min-w-0">
+              {event.title}
+            </h1>
+          </div>
 
           {/* Meta Information Toolbar */}
           <div className="flex flex-wrap items-center gap-2 sm:gap-4 text-xs sm:text-sm text-gray-300 pt-1 relative z-10">
@@ -447,42 +521,62 @@ const EventPage = () => {
             {/* ORGANIZER SHOWCASE CARD */}
             <Card className="bg-zinc-900/60 border-zinc-800/80 backdrop-blur-md shadow-xl rounded-2xl overflow-hidden py-0">
               <CardContent className="p-4 sm:p-8 space-y-4">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <h2 className="text-lg sm:text-2xl font-bold text-white flex items-center gap-2">
                     <Award className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400" />
                     Hosted by
                   </h2>
 
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      if (!user) {
-                        toast.error("Please sign in to follow hosts");
-                        return;
-                      }
-                      setFollowing(!following);
-                      if (!following) {
-                        toast.success(`You are now following ${event.organizerName}! 🎉`);
-                      } else {
-                        toast.info(`Unfollowed ${event.organizerName}`);
-                      }
-                    }}
-                    className={`text-xs gap-1.5 ${
-                      following
-                        ? "bg-purple-950/80 border-purple-600 text-purple-300"
-                        : "border-purple-500/40 text-purple-300 hover:bg-purple-950/40"
-                    }`}
-                  >
-                    {following ? <CheckCircle2 className="w-3.5 h-3.5" /> : <UserPlus className="w-3.5 h-3.5" />}
-                    {following ? "Following Host" : "+ Follow Host"}
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {isAuthenticated && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setShowFollowedHostsModal(true)}
+                        className="text-xs gap-1.5 border-zinc-700 bg-zinc-950 text-zinc-200 hover:bg-zinc-800"
+                      >
+                        <UserCheck className="w-3.5 h-3.5 text-purple-400" />
+                        Following ({myFollowedHosts?.length ?? 0})
+                      </Button>
+                    )}
+
+                    {!isOwnHost && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isUpdatingFollow}
+                        onClick={handleToggleFollow}
+                        className={`text-xs gap-1.5 ${
+                          following
+                            ? "bg-purple-950/80 border-purple-600 text-purple-300"
+                            : "border-purple-500/40 text-purple-300 hover:bg-purple-950/40"
+                        }`}
+                      >
+                        {isUpdatingFollow ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : following ? (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        ) : (
+                          <UserPlus className="w-3.5 h-3.5" />
+                        )}
+                        {following ? "Following Host" : "+ Follow Host"}
+                      </Button>
+                    )}
+                  </div>
                 </div>
                 <Separator className="bg-zinc-800" />
 
                 <div className="flex items-center gap-3.5 pt-1">
                   <Avatar className="w-12 h-12 sm:w-14 sm:h-14 border-2 border-amber-400/40 shadow-lg shrink-0">
-                    <AvatarImage src="" />
+                    {safeCompanyLogo && (
+                      <AvatarImage
+                        src={safeCompanyLogo}
+                        alt={event.organizerName || "Host logo"}
+                        className="object-cover"
+                      />
+                    )}
                     <AvatarFallback className="bg-purple-900 font-extrabold text-base sm:text-lg text-white">
                       {event.organizerName?.charAt(0).toUpperCase() || "E"}
                     </AvatarFallback>
@@ -495,7 +589,10 @@ const EventPage = () => {
                       </Badge>
                     </div>
                     <p className="text-[11px] sm:text-xs text-gray-400 mt-0.5 truncate">
-                      Event Organizer • Creating experiences
+                      Event Organizer •{" "}
+                      {typeof followersCount === "number"
+                        ? `${followersCount} follower${followersCount === 1 ? "" : "s"}`
+                        : "Creating experiences"}
                     </p>
                   </div>
                 </div>
@@ -704,6 +801,12 @@ const EventPage = () => {
           onClose={() => setShowRegistrationModal(false)}
         />
       )}
+
+      {/* FOLLOWED HOSTS MODAL */}
+      <FollowedHostsDialog
+        isOpen={showFollowedHostsModal}
+        onClose={() => setShowFollowedHostsModal(false)}
+      />
     </div>
   );
 };

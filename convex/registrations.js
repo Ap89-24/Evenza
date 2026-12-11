@@ -8,6 +8,10 @@ import {
   requireEventAccess,
   sanitizePublicEvent,
 } from "./lib/auth";
+import {
+  sanitizeGateName,
+  evaluateEventIntelligenceInternal,
+} from "./intelligence";
 
 const generateQRCode = () => {
   const bytes = new Uint8Array(6);
@@ -160,6 +164,9 @@ export const registerForEvent = mutation({
       registrationCount: event.registrationCount + 1,
     });
 
+    // Update rule-based registration trend monitoring without blocking registration
+    await evaluateEventIntelligenceInternal(ctx, args.eventId);
+
     return registrationId;
   },
 });
@@ -297,6 +304,7 @@ export const checkInAttendee = mutation({
   args: {
     qrCode: v.string(),
     eventId: v.optional(v.id("events")),
+    gateName: v.optional(v.string()),
     markAsPaid: v.optional(v.boolean()),
     amountPaid: v.optional(v.number()),
     paymentMethod: v.optional(v.union(v.literal("cash"), v.literal("upi"), v.literal("other"))),
@@ -309,6 +317,7 @@ export const checkInAttendee = mutation({
     if (!qrCode) {
       throw new Error("QR code is required.");
     }
+    const gateName = sanitizeGateName(args.gateName);
 
     const registration = await ctx.db
       .query("registrations")
@@ -337,6 +346,17 @@ export const checkInAttendee = mutation({
     }
 
     if (registration.status === "cancelled" || registration.bookingStatus === "cancelled") {
+      await ctx.db.insert("scanLogs", {
+        eventId: event._id,
+        registrationId: registration._id,
+        scannedByUserId: user._id,
+        gateName,
+        qrCode,
+        outcome: "cancelled",
+        scannedAt: Date.now(),
+      });
+      await evaluateEventIntelligenceInternal(ctx, event._id);
+
       return {
         success: false,
         isCancelled: true,
@@ -352,6 +372,17 @@ export const checkInAttendee = mutation({
 
     // Prevent duplicate check-ins unless completing a pending offline payment for an active scan
     if (registration.checkedIn && !(args.markAsPaid && isPendingPayment)) {
+      await ctx.db.insert("scanLogs", {
+        eventId: event._id,
+        registrationId: registration._id,
+        scannedByUserId: user._id,
+        gateName,
+        qrCode,
+        outcome: "duplicate",
+        scannedAt: Date.now(),
+      });
+      await evaluateEventIntelligenceInternal(ctx, event._id);
+
       return {
         success: false,
         alreadyCheckedIn: true,
@@ -406,6 +437,17 @@ export const checkInAttendee = mutation({
     }
 
     await ctx.db.patch(registration._id, patchData);
+
+    await ctx.db.insert("scanLogs", {
+      eventId: event._id,
+      registrationId: registration._id,
+      scannedByUserId: user._id,
+      gateName,
+      qrCode,
+      outcome: "success",
+      scannedAt: Date.now(),
+    });
+    await evaluateEventIntelligenceInternal(ctx, event._id);
 
     return {
       success: true,

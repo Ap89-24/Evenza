@@ -6,6 +6,7 @@ import { getFunctionName } from "convex/server";
 import * as users from "../convex/users.js";
 import * as events from "../convex/events.js";
 import * as registrations from "../convex/registrations.js";
+import * as intelligence from "../convex/intelligence.js";
 import * as dashboard from "../convex/dashboard.js";
 import * as payments from "../convex/payments.js";
 import * as paymentMutations from "../convex/payments/mutations.js";
@@ -35,6 +36,8 @@ function createMemoryConvexEnv(seed = {}) {
     payments: [...(seed.payments || [])],
     subscriptions: [...(seed.subscriptions || [])],
     processedWebhooks: [...(seed.processedWebhooks || [])],
+    scanLogs: [...(seed.scanLogs || [])],
+    eventAlerts: [...(seed.eventAlerts || [])],
   };
   let seq = 1000;
   const nextId = (table) => `${table}_${++seq}`;
@@ -125,6 +128,10 @@ function createMemoryConvexEnv(seed = {}) {
               .filter((r) => filters.every((f) => matchesFilter(r, f)))
               .map((r) => ({ ...r }));
             return desc ? matched.reverse() : matched;
+          },
+          async take(n) {
+            const all = await builder.collect();
+            return all.slice(0, n);
           },
           async first() {
             const all = await builder.collect();
@@ -757,4 +764,319 @@ test("8. Security headers and configuration hygiene are properly enforced", () =
   const gitignore = fs.readFileSync(".gitignore", "utf8");
   assert.match(gitignore, /\.env\*/);
   assert.match(gitignore, /\.env\.local/);
+});
+
+// ===========================================================================
+// 9. Event Intelligence, Proactive Alerts & Grounded Copilot Security
+// ===========================================================================
+test("9. Event Intelligence & Proactive Alerts enforce auth, scale cleanly, and verify Copilot access", async () => {
+  const seed = baseFixture();
+  const now = Date.now();
+  // Ongoing event with skewed gates + invalid scans to exercise anomaly rules
+  seed.events[0].startDate = now - 30 * 60 * 1000;
+  seed.events[0].endDate = now + 3 * 60 * 60 * 1000;
+
+  for (let i = 1; i <= 10; i++) {
+    seed.registrations.push({
+      _id: `registrations_extra_${i}`,
+      eventId: "events_1",
+      userId: "users_alice",
+      attendeeName: `Attendee ${i}`,
+      attendeeEmail: `att${i}@example.com`,
+      qrCode: `EVT-QR-${i}`,
+      checkedIn: false,
+      status: "registered",
+      registeredAt: now - i * 60000,
+    });
+  }
+
+  const env = createMemoryConvexEnv(seed);
+  const anonCtx = env.makeCtx(null);
+  const bobCtx = env.makeCtx({ tokenIdentifier: "https://issuer.test|bob_sub" });
+  const aliceCtx = env.makeCtx({ tokenIdentifier: "https://issuer.test|alice_sub" });
+
+  // Unauthenticated & non-owner cannot read event intelligence
+  assert.equal(
+    await intelligence.getEventIntelligence._handler(anonCtx, { eventId: "events_1" }),
+    null
+  );
+  assert.equal(
+    await intelligence.getEventIntelligence._handler(bobCtx, { eventId: "events_1" }),
+    null
+  );
+
+  // Non-owner cannot inject failed scan telemetry or trigger intelligence refresh
+  await assert.rejects(
+    intelligence.recordFailedScanAttempt._handler(bobCtx, {
+      eventId: "events_1",
+      qrCode: "FAKE-QR-CODE",
+      gateName: "Gate 2",
+      reason: "invalid_qr",
+    }),
+    /authorized/i
+  );
+  await assert.rejects(
+    intelligence.refreshEventIntelligence._handler(bobCtx, { eventId: "events_1" }),
+    /authorized/i
+  );
+
+  // Track AI invocations to verify scanning NEVER triggers LLM calls
+  let aiCallCount = 0;
+  globalThis.__TEST_MOCKS__.generateTextWithAI = async () => {
+    aiCallCount++;
+    return { text: "Grounded Copilot Answer", provider: "mock" };
+  };
+
+  // Alice checks in 8 attendees at Gate 2 and 1 attendee at Gate 1 (severe skew bottleneck)
+  await registrations.checkInAttendee._handler(aliceCtx, {
+    qrCode: "EVT-QR-1",
+    eventId: "events_1",
+    gateName: "Gate 1",
+  });
+  for (let i = 2; i <= 9; i++) {
+    await registrations.checkInAttendee._handler(aliceCtx, {
+      qrCode: `EVT-QR-${i}`,
+      eventId: "events_1",
+      gateName: "Gate 2",
+    });
+  }
+
+  // Record 3 invalid QR attempts at Gate 2 -> should raise suspicious_qr alert
+  for (let k = 1; k <= 3; k++) {
+    await intelligence.recordFailedScanAttempt._handler(aliceCtx, {
+      eventId: "events_1",
+      qrCode: `FORGED-${k}-TOKEN`,
+      gateName: "Gate 2",
+      reason: "invalid_qr",
+    });
+  }
+
+  assert.equal(aiCallCount, 0, "Rule-based scan monitoring must never invoke an LLM per scan");
+  assert.equal(env.tables.scanLogs.length, 12);
+
+  // Free organizer cannot read Intelligence & Alerts metrics or trigger Pro intelligence mutations
+  const freeIntel = await intelligence.getEventIntelligence._handler(aliceCtx, {
+    eventId: "events_1",
+  });
+  assert.deepEqual(freeIntel, { locked: true, requiredPlan: "pro" });
+  assert.equal(freeIntel.alerts, undefined);
+  assert.equal(freeIntel.gateMetrics, undefined);
+
+  await assert.rejects(
+    intelligence.refreshEventIntelligence._handler(aliceCtx, { eventId: "events_1" }),
+    /Pro subscription required/i
+  );
+
+  // Upgrading organizer to Pro immediately unlocks Intelligence & Alerts telemetry
+  env.tables.users[0].plan = "pro";
+
+  const aliceIntel = await intelligence.getEventIntelligence._handler(aliceCtx, {
+    eventId: "events_1",
+  });
+  assert.ok(aliceIntel && !aliceIntel.locked);
+  assert.equal(aliceIntel.gateMetrics.length, 2);
+  assert.ok(
+    aliceIntel.alerts.some((a) => a.category === "entry_bottleneck" && a.gateName === "Gate 2"),
+    "Should detect Gate 2 bottleneck"
+  );
+  assert.ok(
+    aliceIntel.alerts.some((a) => a.category === "suspicious_qr" && a.gateName === "Gate 2"),
+    "Should detect suspicious QR activity at Gate 2"
+  );
+  assert.ok(
+    aliceIntel.recentSecurityEvents.every((ev) => !ev.qrHint.includes("FORGED-1-TOKEN")),
+    "Security feed must mask raw QR secrets"
+  );
+
+  // Non-owner Bob cannot acknowledge or resolve Alice's alert (IDOR protection)
+  const targetAlert = aliceIntel.alerts[0];
+  await assert.rejects(
+    intelligence.updateAlertStatus._handler(bobCtx, {
+      alertId: targetAlert._id,
+      status: "resolved",
+    }),
+    /authorized/i
+  );
+
+  // Alice can acknowledge her own alert
+  await intelligence.updateAlertStatus._handler(aliceCtx, {
+    alertId: targetAlert._id,
+    status: "acknowledged",
+  });
+  const afterAck = await env.makeCtx().db.get(targetAlert._id);
+  assert.equal(afterAck.status, "acknowledged");
+
+  // AI Copilot: Pro user Bob must receive 403 when querying an event he does not own
+  const prevConvexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
+  process.env.NEXT_PUBLIC_CONVEX_URL = "https://mock-convex.local";
+
+  globalThis.__TEST_MOCKS__.clerkAuth = async () => ({
+    userId: `user_pro_${Date.now()}`,
+    getToken: async () => "convex_jwt",
+  });
+  globalThis.__TEST_MOCKS__.getUserPlanServer = async () => "pro";
+  globalThis.__TEST_MOCKS__.convexHttpQuery = async () => null;
+
+  const unauthorizedCopilotRes = await aiCopilotPost(
+    new Request("http://localhost/api/ai-copilot", {
+      method: "POST",
+      body: JSON.stringify({
+        prompt: "Why is Gate 2 experiencing delays?",
+        eventId: "events_1",
+        eventContext: { _id: "events_1", title: "Spoofed Title", totalRegistrations: 99999 },
+      }),
+    })
+  );
+  assert.equal(unauthorizedCopilotRes.status, 403);
+
+  // Authorized organizer gets grounded response using verified DB metrics instead of spoofed client numbers
+  let capturedSystemPrompt = "";
+  globalThis.__TEST_MOCKS__.generateTextWithAI = async ({ systemPrompt }) => {
+    capturedSystemPrompt = systemPrompt;
+    return { text: "Gate 2 handles most traffic.", provider: "mock" };
+  };
+  globalThis.__TEST_MOCKS__.convexHttpQuery = async (fnRef) => {
+    const name = getFunctionName(fnRef);
+    if (name === "dashboard:getEventDashboard") {
+      return {
+        event: {
+          title: "Verified Tech Meetup",
+          category: "tech",
+          startDate: now,
+          endDate: now + 3600000,
+          city: "Noida",
+          venue: "Hall A",
+          capacity: 50,
+          ticketType: "paid",
+          ticketPrice: 500,
+        },
+        stats: {
+          totalRegistrations: 11,
+          checkedInCount: 9,
+          pendingCount: 2,
+          totalRevenue: 4500,
+          checkedInRate: 82,
+          capacity: 50,
+          hoursUntilEvent: 0,
+          isEventToday: true,
+          isEventPast: false,
+        },
+      };
+    }
+    if (name === "intelligence:getEventIntelligence") {
+      return aliceIntel;
+    }
+    return null;
+  };
+
+  const authorizedCopilotRes = await aiCopilotPost(
+    new Request("http://localhost/api/ai-copilot", {
+      method: "POST",
+      body: JSON.stringify({
+        prompt: "Why is Gate 2 experiencing delays?",
+        eventId: "events_1",
+        eventContext: { _id: "events_1", title: "Spoofed Title", totalRegistrations: 99999 },
+      }),
+    })
+  );
+  assert.equal(authorizedCopilotRes.status, 200);
+  assert.match(capturedSystemPrompt, /Verified Tech Meetup/);
+  assert.doesNotMatch(capturedSystemPrompt, /99999/);
+  assert.match(capturedSystemPrompt, /Gate 2/);
+
+  process.env.NEXT_PUBLIC_CONVEX_URL = prevConvexUrl;
+});
+
+// ===========================================================================
+// 10. Follow Host Persistence & PII Sanitization
+// ===========================================================================
+test("10. Follow Host persists to DB, blocks self-follow/unauth, and leaks zero organizer PII", async () => {
+  const env = createMemoryConvexEnv(baseFixture());
+  const anonCtx = env.makeCtx(null);
+  const aliceCtx = env.makeCtx({ tokenIdentifier: "https://issuer.test|alice_sub" });
+  const bobCtx = env.makeCtx({ tokenIdentifier: "https://issuer.test|bob_sub" });
+
+  // Unauthenticated caller cannot follow and gets empty followed list
+  assert.deepEqual(await users.getMyFollowedOrganizers._handler(anonCtx, {}), []);
+  await assert.rejects(
+    users.followOrganizer._handler(anonCtx, { organizerId: "users_alice" }),
+    /Authentication required/i
+  );
+
+  // Organizer cannot follow themselves
+  await assert.rejects(
+    users.followOrganizer._handler(aliceCtx, { organizerId: "users_alice" }),
+    /cannot follow yourself/i
+  );
+
+  // Bob follows Alice -> persisted in organizerFollowers
+  await users.followOrganizer._handler(bobCtx, { organizerId: "users_alice" });
+  assert.equal(env.tables.organizerFollowers.length, 1);
+  assert.equal(
+    await users.isFollowingOrganizer._handler(bobCtx, { organizerId: "users_alice" }),
+    true
+  );
+  assert.equal(
+    await users.getOrganizerFollowersCount._handler(anonCtx, { organizerId: "users_alice" }),
+    1
+  );
+
+  // Followed host list returns public details & upcoming events with ZERO private organizer fields
+  const followed = await users.getMyFollowedOrganizers._handler(bobCtx, {});
+  assert.equal(followed.length, 1);
+  assert.equal(followed[0].name, "Alice Organizer");
+  assert.equal(followed[0].followersCount, 1);
+  assert.equal(followed[0].upcomingEvents.length, 1);
+  assert.equal(followed[0].email, undefined);
+  assert.equal(followed[0].tokenIdentifier, undefined);
+  assert.equal(followed[0].teamMembers, undefined);
+  assert.equal(followed[0].plan, undefined);
+
+  // Bob unfollows Alice -> persisted deletion
+  await users.unfollowOrganizer._handler(bobCtx, { organizerId: "users_alice" });
+  assert.equal(env.tables.organizerFollowers.length, 0);
+  assert.equal(
+    await users.isFollowingOrganizer._handler(bobCtx, { organizerId: "users_alice" }),
+    false
+  );
+  assert.deepEqual(await users.getMyFollowedOrganizers._handler(bobCtx, {}), []);
+});
+
+// ===========================================================================
+// 11. Optional Company Logo URL Security & Persistence
+// ===========================================================================
+test("11. createEvent validates companyLogo URL and persists optional logo safely", async () => {
+  const env = createMemoryConvexEnv(baseFixture());
+  const aliceCtx = env.makeCtx({ tokenIdentifier: "https://issuer.test|alice_sub" });
+  const now = Date.now();
+  const baseArgs = {
+    title: "Evenza Launch Summit",
+    description: "An exciting launch summit with verified company logo branding.",
+    category: "tech",
+    tags: ["tech"],
+    startDate: now + 86400000,
+    endDate: now + 90000000,
+    timezone: "Asia/Kolkata",
+    locationtype: "physical",
+    city: "Noida",
+    country: "India",
+    capacity: 50,
+    ticketType: "free",
+  };
+
+  await assert.rejects(
+    events.createEvent._handler(aliceCtx, {
+      ...baseArgs,
+      companyLogo: "javascript:alert(1)",
+    }),
+    /valid http/i
+  );
+
+  const validLogo = "https://example.convex.cloud/api/storage/logo_123";
+  const createdId = await events.createEvent._handler(aliceCtx, {
+    ...baseArgs,
+    companyLogo: validLogo,
+  });
+  const savedEvent = await env.makeCtx().db.get(createdId);
+  assert.equal(savedEvent.companyLogo, validLogo);
 });

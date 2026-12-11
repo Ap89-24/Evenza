@@ -50,6 +50,7 @@ export const createEvent = mutation({
     ticketType: v.union(v.literal("free"), v.literal("paid")),
     ticketPrice: v.optional(v.number()),
     coverImage: v.optional(v.string()),
+    companyLogo: v.optional(v.string()),
     themeColor: v.optional(v.string()),
 
     // Pro Features
@@ -99,6 +100,13 @@ export const createEvent = mutation({
     }
     if (args.venue && args.venue.trim() && !isValidHttpUrl(args.venue)) {
       throw new Error("Venue link must be a valid http:// or https:// URL.");
+    }
+    if (
+      args.companyLogo &&
+      args.companyLogo.trim() &&
+      (!isValidHttpUrl(args.companyLogo) || args.companyLogo.trim().length > 2048)
+    ) {
+      throw new Error("Company logo URL must be a valid http:// or https:// URL.");
     }
     if (
       args.customBranding?.logoUrl &&
@@ -202,6 +210,7 @@ export const createEvent = mutation({
       ticketPrice: args.ticketPrice,
       tickets: args.tickets,
       coverImage: args.coverImage?.trim() || undefined,
+      companyLogo: args.companyLogo?.trim() || undefined,
       themeColor: !isPro ? "#1e3a8a" : args.themeColor || "#1e3a8a",
       customBranding: !isPro ? undefined : args.customBranding,
       customDomain: !isPro ? undefined : args.customDomain?.trim().toLowerCase() || undefined,

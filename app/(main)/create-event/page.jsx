@@ -3,9 +3,10 @@
 
 import { api } from "@/convex/_generated/api";
 import { useConvexMutation, useConvexQuery } from "@/hooks/use-convex-query";
+import { useMutation } from "convex/react";
 import { useAuth } from "@clerk/nextjs";
 import { useRouter } from "next/navigation";
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import z from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -15,7 +16,7 @@ import Image from "next/image";
 import { UnsplashImagePicker } from "@/components/UnsplashImagePicker";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { CalendarIcon, Crown, Loader2, Sparkle } from "lucide-react";
+import { Building2, CalendarIcon, Crown, Loader2, Sparkle, UploadCloud, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import {
   Popover,
@@ -63,12 +64,15 @@ const eventSchema = z.object({
   ticketType: z.enum(["free", "paid"]).default("free"),
   ticketPrice: z.number().optional(),
   coverImage: z.string().optional(),
+  companyLogo: z.string().optional(),
   themeColor: z.string().default("#1e3a8a"),
 });
 const CreateEvent = () => {
   const router = useRouter();
 
   const [showImagePicker, setShowImagePicker] = useState(false);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const logoInputRef = useRef(null);
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
   const [upgradeReason, setUpgradeReason] = useState("limit"); //limit or color......
 
@@ -86,6 +90,8 @@ const CreateEvent = () => {
   const { mutate: createEvent, isLoading } = useConvexMutation(
     api.events.createEvent,
   );
+  const generateUploadUrl = useMutation(api.events.generateUploadUrl);
+  const getStorageUrl = useMutation(api.events.getStorageUrl);
 
   const handleAddTicketTier = () => {
     if (!hasPro) {
@@ -123,6 +129,8 @@ const CreateEvent = () => {
       city: "",
       startTime: "",
       endTime: "",
+      coverImage: "",
+      companyLogo: "",
     },
   });
 
@@ -132,6 +140,52 @@ const CreateEvent = () => {
   const startDate = watch("startDate");
   const endDate = watch("endDate");
   const coverImage = watch("coverImage");
+  const companyLogo = watch("companyLogo");
+
+  const handleLogoUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const allowedTypes = ["image/png", "image/jpeg", "image/jpg", "image/webp"];
+    if (!allowedTypes.includes(file.type)) {
+      toast.error("Please select a PNG, JPG, or WEBP image for your company logo.");
+      return;
+    }
+
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error("Company logo must be under 5MB.");
+      return;
+    }
+
+    try {
+      setUploadingLogo(true);
+      const uploadUrl = await generateUploadUrl();
+      const uploadRes = await fetch(uploadUrl, {
+        method: "POST",
+        headers: { "Content-Type": file.type },
+        body: file,
+      });
+      if (!uploadRes.ok) {
+        throw new Error("Logo upload failed.");
+      }
+
+      const { storageId } = await uploadRes.json();
+      const publicUrl = await getStorageUrl({ storageId });
+      if (!publicUrl) {
+        throw new Error("Could not resolve logo URL.");
+      }
+
+      setValue("companyLogo", publicUrl, { shouldDirty: true, shouldValidate: true });
+      toast.success("Company logo uploaded!");
+    } catch (err) {
+      toast.error(err?.message || "Failed to upload company logo.");
+    } finally {
+      setUploadingLogo(false);
+      if (logoInputRef.current) {
+        logoInputRef.current.value = "";
+      }
+    }
+  };
 
   const IndianStates = State.getStatesOfCountry("IN");
 
@@ -251,6 +305,7 @@ const CreateEvent = () => {
         ticketPrice: data.ticketPrice || undefined,
         tickets: hasPro && ticketTiers.length > 1 ? ticketTiers : undefined,
         coverImage: data.coverImage || undefined,
+        companyLogo: data.companyLogo || undefined,
         themeColor: !hasPro ? "#1e3a8a" : data.themeColor,
       });
 
@@ -417,6 +472,76 @@ const CreateEvent = () => {
                 Click to add cover image
               </span>
             )}
+          </div>
+
+          {/* Optional Company Logo Field */}
+          <div className="space-y-2.5 rounded-xl border border-white/15 bg-black/15 p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <Label className="text-sm font-medium">Company / Host Logo</Label>
+              <span className="text-[11px] opacity-70">Optional</span>
+            </div>
+
+            <div className="flex items-center gap-3.5">
+              <button
+                type="button"
+                onClick={() => logoInputRef.current?.click()}
+                disabled={uploadingLogo}
+                aria-label="Upload company logo"
+                className="w-16 h-16 rounded-full border-2 border-dashed border-white/30 bg-black/25 flex items-center justify-center overflow-hidden shrink-0 hover:border-white/60 transition-colors"
+              >
+                {uploadingLogo ? (
+                  <Loader2 className="w-5 h-5 animate-spin text-white/80" />
+                ) : companyLogo ? (
+                  <Image
+                    src={companyLogo}
+                    alt="Company logo preview"
+                    width={64}
+                    height={64}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <Building2 className="w-6 h-6 opacity-60" />
+                )}
+              </button>
+
+              <div className="flex-1 min-w-0 space-y-1.5">
+                <input
+                  ref={logoInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={handleLogoUpload}
+                  className="hidden"
+                />
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={uploadingLogo}
+                    onClick={() => logoInputRef.current?.click()}
+                    className="h-8 text-xs gap-1.5"
+                  >
+                    <UploadCloud className="w-3.5 h-3.5" />
+                    {companyLogo ? "Change Logo" : "Upload Logo"}
+                  </Button>
+                  {companyLogo && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={uploadingLogo}
+                      onClick={() => setValue("companyLogo", "", { shouldDirty: true })}
+                      className="h-8 px-2 text-xs text-red-300 hover:text-red-200 hover:bg-red-950/40"
+                    >
+                      <X className="w-3.5 h-3.5 mr-1" /> Remove
+                    </Button>
+                  )}
+                </div>
+                <p className="text-[11px] opacity-70">
+                  PNG, JPG or WEBP (max 5MB). Shown as a circle on your event page.
+                </p>
+              </div>
+            </div>
           </div>
 
           <div className="space-y-2">
@@ -721,7 +846,7 @@ const CreateEvent = () => {
 
           <Button
           type="submit"
-          disabled={isLoading}
+          disabled={isLoading || uploadingLogo}
           className="w-full py-6 text-lg rounded-xl"
           >
             {isLoading ? (

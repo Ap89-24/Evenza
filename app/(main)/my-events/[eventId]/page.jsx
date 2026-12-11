@@ -5,6 +5,8 @@ import { useParams, useRouter } from "next/navigation";
 import Image from "next/image";
 import { format } from "date-fns";
 import {
+  Activity,
+  AlertTriangle,
   ArrowLeft,
   Award,
   Bot,
@@ -48,6 +50,7 @@ import UpgradeModal from "@/components/UpgradeModal";
 import CertificateModal from "@/components/CertificateModal";
 import AnalyticsReportModal from "@/components/AnalyticsReportModal";
 import ProFeatureLock from "@/components/ProFeatureLock";
+import EventIntelligencePanel from "./_components/EventIntelligencePanel";
 
 const MARKETING_FORMATS = [
   { id: "instagram_post", label: "Instagram Post", icon: "📸", isFree: true },
@@ -71,6 +74,7 @@ const EventDashboard = () => {
   const [attendeeTab, setAttendeeTab] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [showQrScanner, setShowQrScanner] = useState(false);
+  const [scannerGate, setScannerGate] = useState("Gate 1");
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
   const [upgradeTrigger, setUpgradeTrigger] = useState("header");
 
@@ -105,6 +109,11 @@ const EventDashboard = () => {
     useConvexQuery(api.registrations.getEventRegistrations, {
       eventId,
     });
+
+  const { data: intelligenceData } = useConvexQuery(
+    api.intelligence.getEventIntelligence,
+    { eventId }
+  );
 
   if (isLoading || registrationsLoading) {
     return (
@@ -216,7 +225,9 @@ const EventDashboard = () => {
         },
         body: JSON.stringify({
           prompt: promptToUse,
+          eventId: event._id,
           eventContext: {
+            _id: event._id,
             title: event.title,
             category: event.category,
             startDate: event.startDate,
@@ -313,6 +324,90 @@ const EventDashboard = () => {
     setSelectedCertificateAttendee(attendee);
   };
 
+  const openScannerForGate = (gateName = "Gate 1") => {
+    setScannerGate(gateName);
+    setShowQrScanner(true);
+  };
+
+  const activeAlerts = (intelligenceData?.alerts || []).filter(
+    (alert) => alert.status === "active"
+  );
+  const priorityAlert =
+    activeAlerts.find((alert) => alert.severity === "critical") ||
+    activeAlerts.find((alert) => alert.severity === "warning") ||
+    null;
+
+  const safeCapacity = Math.max(1, stats.capacity || 1);
+  const fillPct = Math.min(100, Math.round((stats.totalRegistrations / safeCapacity) * 100));
+  const seatsRemaining = Math.max(0, (stats.capacity || 0) - stats.totalRegistrations);
+  const intelSummary = intelligenceData?.summary || {};
+  const gateMetrics = intelligenceData?.gateMetrics || [];
+  const topGate = gateMetrics[0] || null;
+  const bottleneckGate = intelligenceData?.bottleneckGate || null;
+  const regTrends = intelligenceData?.registrationTrends || {};
+  const tierBreakdown = regTrends.tierBreakdown || [];
+  const hottestTier =
+    tierBreakdown.length > 0
+      ? [...tierBreakdown].sort((a, b) => b.fillPct - a.fillPct)[0]
+      : null;
+  const securityTotalCount =
+    (intelSummary.duplicateScans || 0) + (intelSummary.failedScans || 0);
+  const pendingCollectionValue =
+    event.ticketType === "paid" && (stats.unpaidCount || 0) > 0
+      ? (stats.unpaidCount || 0) * (event.ticketPrice || 0)
+      : 0;
+
+  const triggerCopilotQuestion = (question) => {
+    setMainTab("copilot");
+    if (isPro) {
+      handleCopilotSubmit(question);
+    } else {
+      setUpgradeTrigger("copilot");
+      setShowUpgradeModal(true);
+    }
+  };
+
+  const nextBestAction = priorityAlert
+    ? {
+        label: `Resolve "${priorityAlert.title}"`,
+        detail: priorityAlert.recommendation,
+        cta: "Open Intelligence & Alerts",
+        onClick: () => setMainTab("intelligence"),
+      }
+    : event.ticketType === "paid" && (stats.unpaidCount || 0) > 0
+      ? {
+          label: `Collect Pending Dues (${stats.unpaidCount} attendee${stats.unpaidCount === 1 ? "" : "s"})`,
+          detail: `Approx. ₹${pendingCollectionValue} in Pay-at-Venue tickets can be settled at check-in.`,
+          cta: "Filter Unpaid / Due",
+          onClick: () => {
+            setMainTab("overview");
+            setAttendeeTab("unpaid");
+          },
+        }
+      : fillPct < 50 && !stats.isEventPast
+        ? {
+            label: `Boost Registrations (${seatsRemaining} seats still open)`,
+            detail: "Your event is under 50% capacity. Publish an urgency invite on WhatsApp & Instagram.",
+            cta: "Open Marketing AI",
+            onClick: () => {
+              setSelectedFormat("whatsapp_message");
+              setMainTab("marketing");
+            },
+          }
+        : {
+            label: stats.isEventPast
+              ? "Download Post-Event Executive Report"
+              : "Monitor Live Entry Gates",
+            detail: stats.isEventPast
+              ? "Review attendance conversion and export final records for stakeholders."
+              : "Keep an eye on live gate scan pace and arrival velocity as attendees enter.",
+            cta: stats.isEventPast ? "Open Report" : "Open Gate Scanner",
+            onClick: () =>
+              stats.isEventPast
+                ? setShowAnalyticsReportModal(true)
+                : openScannerForGate("Gate 1"),
+          };
+
   return (
     <div className="min-h-screen pb-20 px-4">
       <div className="max-w-7xl mx-auto space-y-6">
@@ -337,6 +432,46 @@ const EventDashboard = () => {
             </Button>
           )}
         </div>
+
+        {/* Proactive Alert Banner (Pro Only) */}
+        {isPro && priorityAlert && (
+          <div
+            className={`rounded-xl border p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+              priorityAlert.severity === "critical"
+                ? "bg-red-950/35 border-red-500/45 text-red-100"
+                : "bg-amber-950/30 border-amber-500/45 text-amber-100"
+            }`}
+          >
+            <div className="flex items-start gap-3">
+              <AlertTriangle
+                className={`w-5 h-5 shrink-0 mt-0.5 ${
+                  priorityAlert.severity === "critical" ? "text-red-400" : "text-amber-400"
+                }`}
+              />
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-semibold">{priorityAlert.title}</span>
+                  <Badge
+                    variant="outline"
+                    className="text-[10px] border-white/20 text-white/90"
+                  >
+                    {activeAlerts.length} active alert{activeAlerts.length === 1 ? "" : "s"}
+                  </Badge>
+                </div>
+                <p className="text-xs opacity-90">{priorityAlert.message}</p>
+              </div>
+            </div>
+
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setMainTab("intelligence")}
+              className="shrink-0 bg-zinc-950/80 hover:bg-zinc-900 border border-white/15 text-white text-xs"
+            >
+              Inspect Intelligence
+            </Button>
+          </div>
+        )}
 
         {/* Hero Cover Image */}
         {event.coverImage && (
@@ -450,21 +585,32 @@ const EventDashboard = () => {
         </div>
 
         {/* Main Dashboard Workspace Navigation */}
-        <Tabs value={mainTab} onValueChange={setMainTab} className="space-y-6">
-          <TabsList className="bg-zinc-900 border border-zinc-800 p-1 flex overflow-x-auto justify-start">
-            <TabsTrigger value="overview" className="gap-2 text-xs sm:text-sm">
-              <Users className="w-4 h-4" /> Attendees
-            </TabsTrigger>
-            <TabsTrigger value="copilot" className="gap-2 text-xs sm:text-sm">
-              <Bot className="w-4 h-4 text-purple-400" /> AI Copilot {!isPro && "🔒"}
-            </TabsTrigger>
-            <TabsTrigger value="marketing" className="gap-2 text-xs sm:text-sm">
-              <Megaphone className="w-4 h-4 text-pink-400" /> Marketing AI
-            </TabsTrigger>
-            <TabsTrigger value="analytics" className="gap-2 text-xs sm:text-sm">
-              <TrendingUp className="w-4 h-4 text-blue-400" /> Analytics & Insights
-            </TabsTrigger>
-          </TabsList>
+        <Tabs value={mainTab} onValueChange={setMainTab} className="space-y-6 w-full min-w-0">
+          <div className="w-full max-w-full overflow-x-auto pb-1 touch-pan-x">
+            <TabsList className="bg-zinc-900 border border-zinc-800 p-1 inline-flex w-max min-w-full sm:w-fit h-auto justify-start flex-nowrap gap-1">
+              <TabsTrigger value="overview" className="gap-2 text-xs sm:text-sm flex-none shrink-0 px-3 py-1.5">
+                <Users className="w-4 h-4" /> Attendees
+              </TabsTrigger>
+              <TabsTrigger value="intelligence" className="gap-2 text-xs sm:text-sm flex-none shrink-0 px-3 py-1.5">
+                <Activity className="w-4 h-4 text-emerald-400" />
+                Intelligence & Alerts {!isPro && "🔒"}
+                {isPro && activeAlerts.length > 0 && (
+                  <Badge className="ml-1 h-5 px-1.5 text-[10px] bg-red-600 text-white border-0">
+                    {activeAlerts.length}
+                  </Badge>
+                )}
+              </TabsTrigger>
+              <TabsTrigger value="copilot" className="gap-2 text-xs sm:text-sm flex-none shrink-0 px-3 py-1.5">
+                <Bot className="w-4 h-4 text-purple-400" /> AI Copilot {!isPro && "🔒"}
+              </TabsTrigger>
+              <TabsTrigger value="marketing" className="gap-2 text-xs sm:text-sm flex-none shrink-0 px-3 py-1.5">
+                <Megaphone className="w-4 h-4 text-pink-400" /> Marketing AI
+              </TabsTrigger>
+              <TabsTrigger value="analytics" className="gap-2 text-xs sm:text-sm flex-none shrink-0 px-3 py-1.5">
+                <TrendingUp className="w-4 h-4 text-blue-400" /> Analytics & Insights
+              </TabsTrigger>
+            </TabsList>
+          </div>
 
           {/* TAB 1: ATTENDEE MANAGEMENT */}
           <TabsContent value="overview" className="space-y-4">
@@ -553,12 +699,13 @@ const EventDashboard = () => {
                   {/* Predefined Prompt Chips */}
                   <div className="flex flex-wrap gap-2">
                     {[
+                      "Which gate has the highest entry rate?",
+                      "Why is Gate 2 experiencing delays?",
+                      "Are there suspicious ticket activities?",
+                      "Predict expected attendance for the next hour.",
+                      "What should I do to reduce entry congestion?",
                       "How many people registered?",
-                      "What is my event conversion rate?",
-                      "How many seats are remaining?",
                       "Create an Instagram post for this event",
-                      "Write a WhatsApp invitation",
-                      "Summarize my event performance",
                       "What should I do to increase registrations?",
                     ].map((promptText) => (
                       <button
@@ -734,8 +881,8 @@ const EventDashboard = () => {
               </Button>
             </div>
 
-            {/* 4 KPI SUMMARY METRIC CARDS */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {/* KPI SUMMARY METRIC CARDS (3 in Free, 4 in Pro) */}
+            <div className={`grid grid-cols-1 sm:grid-cols-2 ${isPro ? "lg:grid-cols-4" : "lg:grid-cols-3"} gap-4`}>
               
               {/* Card 1: Capacity Utilization */}
               <Card className="border-zinc-800 bg-zinc-900/60 p-4 space-y-2">
@@ -797,25 +944,27 @@ const EventDashboard = () => {
                 </p>
               </Card>
 
-              {/* Card 4: Event Engagement Score */}
-              <Card className="border-zinc-800 bg-zinc-900/60 p-4 space-y-2">
-                <div className="flex items-center justify-between text-xs text-gray-400 font-medium">
-                  <span>Event Health Rating</span>
-                  <Crown className="w-4 h-4 text-pink-400" />
-                </div>
-                <div className="text-2xl font-extrabold text-purple-300">
-                  {Math.min(100, Math.round(Math.round((stats.totalRegistrations / stats.capacity) * 100) * 0.5 + stats.checkedInRate * 0.5))} / 100
-                </div>
-                <div className="w-full h-2 bg-zinc-950 rounded-full overflow-hidden border border-zinc-800">
-                  <div
-                    className="h-full bg-gradient-to-r from-purple-500 to-pink-500 rounded-full transition-all"
-                    style={{ width: `${Math.min(100, Math.round(Math.round((stats.totalRegistrations / stats.capacity) * 100) * 0.5 + stats.checkedInRate * 0.5))}%` }}
-                  />
-                </div>
-                <p className="text-[11px] text-emerald-400 font-semibold">
-                  ✓ High Attendee Satisfaction
-                </p>
-              </Card>
+              {/* Card 4: Event Engagement Score (Pro Only) */}
+              {isPro && (
+                <Card className="border-zinc-800 bg-zinc-900/60 p-4 space-y-2">
+                  <div className="flex items-center justify-between text-xs text-gray-400 font-medium">
+                    <span>Event Health Rating</span>
+                    <Crown className="w-4 h-4 text-pink-400" />
+                  </div>
+                  <div className="text-2xl font-extrabold text-purple-300">
+                    {Math.min(100, Math.round(Math.round((stats.totalRegistrations / stats.capacity) * 100) * 0.5 + stats.checkedInRate * 0.5))} / 100
+                  </div>
+                  <div className="w-full h-2 bg-zinc-950 rounded-full overflow-hidden border border-zinc-800">
+                    <div
+                      className="h-full bg-gradient-to-r from-purple-500 to-pink-500 rounded-full transition-all"
+                      style={{ width: `${Math.min(100, Math.round(Math.round((stats.totalRegistrations / stats.capacity) * 100) * 0.5 + stats.checkedInRate * 0.5))}%` }}
+                    />
+                  </div>
+                  <p className="text-[11px] text-emerald-400 font-semibold">
+                    ✓ High Attendee Satisfaction
+                  </p>
+                </Card>
+              )}
             </div>
 
             {/* DETAILED TICKET TIER INVENTORY BREAKDOWN */}
@@ -857,60 +1006,302 @@ const EventDashboard = () => {
             {/* DEEP-DIVE AI STRATEGIC INSIGHTS & RECOMMENDATIONS */}
             <Card className="border-purple-500/30 bg-gradient-to-br from-purple-950/20 via-zinc-900 to-zinc-950">
               <CardHeader className="pb-3">
-                <CardTitle className="flex items-center gap-2 text-lg text-white">
-                  <Sparkles className="w-5 h-5 text-purple-400" /> AI Executive Strategic Insights {!isPro && "(Basic)"}
-                </CardTitle>
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <div>
+                    <CardTitle className="flex items-center gap-2 text-lg text-white">
+                      <Sparkles className="w-5 h-5 text-purple-400" /> AI Executive Strategic Insights {!isPro && "(Basic)"}
+                    </CardTitle>
+                    <CardDescription className="text-xs text-gray-400 mt-1">
+                      {isPro
+                        ? "Actionable operational, revenue, gate, and security guidance backed by live event data."
+                        : "Showing 3 core analytics insights in Free plan. Upgrade to Pro to unlock gate, trend, and security intelligence."}
+                    </CardDescription>
+                  </div>
+                  {isPro && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        triggerCopilotQuestion(
+                          "Give me an executive action plan for capacity, check-in pace, gates, and ticket security."
+                        )
+                      }
+                      className="gap-1.5 text-xs border-purple-500/40 bg-purple-950/40 text-purple-200 hover:bg-purple-900/60 shrink-0"
+                    >
+                      <Bot className="w-3.5 h-3.5" />
+                      Deep-Dive with Copilot
+                    </Button>
+                  )}
+                </div>
               </CardHeader>
               <CardContent className="space-y-4 text-xs text-gray-300">
-                <div className="grid md:grid-cols-3 gap-4">
-                  
-                  {/* Insight 1 */}
-                  <div className="p-4 rounded-xl bg-purple-950/30 border border-purple-800/30 space-y-2">
-                    <div className="flex items-center gap-2 text-purple-300 font-bold">
-                      <span>📊</span> Capacity Utilization Strategy
+                {/* Priority Next Best Action Bar (Pro Only) */}
+                {isPro && (
+                  <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <span className="text-[10px] uppercase tracking-wider font-bold text-emerald-400 block">
+                        Recommended Next Best Action
+                      </span>
+                      <p className="text-sm font-semibold text-white">{nextBestAction.label}</p>
+                      <p className="text-xs text-zinc-300">{nextBestAction.detail}</p>
                     </div>
-                    <p className="leading-relaxed opacity-90">
-                      Your event is currently <strong>{Math.round((stats.totalRegistrations / stats.capacity) * 100)}% full</strong> with {Math.max(0, stats.capacity - stats.totalRegistrations)} seats remaining.
-                    </p>
-                    <span className="text-[10px] text-purple-400 font-mono block">
-                      💡 Tip: Share an urgency post (&quot;Only {Math.max(0, stats.capacity - stats.totalRegistrations)} seats left!&quot;) on WhatsApp.
-                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={nextBestAction.onClick}
+                      className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shrink-0"
+                    >
+                      {nextBestAction.cta}
+                    </Button>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {/* Insight 1: Capacity & Seat Fill */}
+                  <div className="p-4 rounded-xl bg-purple-950/30 border border-purple-800/30 flex flex-col justify-between gap-3">
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-purple-300 font-bold">
+                        <span>📊 Capacity Utilization Strategy</span>
+                        <Badge variant="outline" className="text-[10px] border-purple-500/40 text-purple-200">
+                          {fillPct}% Full
+                        </Badge>
+                      </div>
+                      <p className="leading-relaxed opacity-90">
+                        Your event is <strong>{fillPct}% full</strong> with{" "}
+                        <strong>{seatsRemaining}</strong> seat{seatsRemaining === 1 ? "" : "s"} remaining
+                        {!stats.isEventPast && stats.hoursUntilEvent <= 72
+                          ? ` and starts in ${stats.hoursUntilEvent}h.`
+                          : "."}
+                      </p>
+                      <span className="text-[11px] text-purple-300/90 block">
+                        💡 {fillPct >= 80
+                          ? `High demand (${seatsRemaining} left): push a final "Last Seats" scarcity post.`
+                          : `Boost fill rate by sharing a "Only ${seatsRemaining} spots left!" link across WhatsApp & LinkedIn.`}
+                      </span>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setSelectedFormat(fillPct >= 80 && isPro ? "last_seats" : "whatsapp_message");
+                        setMainTab("marketing");
+                      }}
+                      className="justify-start px-0 h-7 text-[11px] text-purple-300 hover:text-white hover:bg-transparent"
+                    >
+                      → Create promo post in Marketing AI
+                    </Button>
                   </div>
 
-                  {/* Insight 2 */}
-                  <div className="p-4 rounded-xl bg-purple-950/30 border border-purple-800/30 space-y-2">
-                    <div className="flex items-center gap-2 text-purple-300 font-bold">
-                      <span>🎯</span> Attendance Conversion & No-Show Prevention
+                  {/* Insight 2: Attendance Conversion & Arrival Forecast */}
+                  <div className="p-4 rounded-xl bg-purple-950/30 border border-purple-800/30 flex flex-col justify-between gap-3">
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-purple-300 font-bold">
+                        <span>🎯 Attendance & Arrival Forecast</span>
+                        <Badge variant="outline" className="text-[10px] border-emerald-500/40 text-emerald-300">
+                          {stats.checkedInRate}% In
+                        </Badge>
+                      </div>
+                      <p className="leading-relaxed opacity-90">
+                        <strong>{stats.checkedInCount}</strong> of {stats.totalRegistrations} registered checked in
+                        {stats.pendingCount > 0 ? ` (${stats.pendingCount} pending arrival)` : ""}.{" "}
+                        {isPro && intelligenceData && !intelligenceData.locked
+                          ? `Recent pace: ${intelSummary.recent10mScans ?? 0} in 10m; est. ~${intelSummary.nextHourPredictedArrivals ?? 0} next hour.`
+                          : ""}
+                      </p>
+                      <span className="text-[11px] text-purple-300/90 block">
+                        💡 {stats.pendingCount > 0
+                          ? `Follow up or prepare entry lines for ${stats.pendingCount} expected remaining guests.`
+                          : "All currently registered attendees have checked in."}
+                      </span>
                     </div>
-                    <p className="leading-relaxed opacity-90">
-                      {stats.checkedInCount > 0
-                        ? `${stats.checkedInCount} attendees have checked in (${stats.checkedInRate}% check-in rate).`
-                        : "No attendees have checked in yet."}
-                    </p>
-                    <span className="text-[10px] text-purple-400 font-mono block">
-                      💡 Tip: Send automated event reminder emails 2 hours prior to start time.
-                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setMainTab("overview");
+                        setAttendeeTab("pending");
+                      }}
+                      className="justify-start px-0 h-7 text-[11px] text-purple-300 hover:text-white hover:bg-transparent"
+                    >
+                      → View {stats.pendingCount} pending attendees
+                    </Button>
                   </div>
 
-                  {/* Insight 3 */}
-                  <div className="p-4 rounded-xl bg-purple-950/30 border border-purple-800/30 space-y-2">
-                    <div className="flex items-center gap-2 text-purple-300 font-bold">
-                      <span>💰</span> Revenue & Monetization Yield
+                  {/* Insight 3: Revenue & Pending Venue Dues */}
+                  <div className="p-4 rounded-xl bg-purple-950/30 border border-purple-800/30 flex flex-col justify-between gap-3">
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-purple-300 font-bold">
+                        <span>💰 Revenue & Venue Collections</span>
+                        <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-300">
+                          ₹{stats.totalRevenue}
+                        </Badge>
+                      </div>
+                      <p className="leading-relaxed opacity-90">
+                        {event.ticketType === "paid"
+                          ? (stats.unpaidCount || 0) > 0
+                            ? `Realized revenue is ₹${stats.totalRevenue}, with ${stats.unpaidCount} attendee(s) due at venue (~₹${pendingCollectionValue} pending).`
+                            : `Gross revenue stands at ₹${stats.totalRevenue} across verified paid registrations.`
+                          : "Free registration maximizes top-of-funnel attendance; consider a paid VIP or workshop add-on tier next time."}
+                      </p>
+                      <span className="text-[11px] text-purple-300/90 block">
+                        💡 {event.ticketType === "paid" && (stats.unpaidCount || 0) > 0
+                          ? "Collect Pay-at-Venue cash/UPI inside QR Scanner at gate check-in."
+                          : "Use Early Bird + VIP pricing tiers to lift revenue per attendee."}
+                      </span>
                     </div>
-                    <p className="leading-relaxed opacity-90">
-                      {event.ticketType === "paid"
-                        ? `Gross revenue stands at ₹${stats.totalRevenue}. Consider offering an Early Bird discount tier for next event.`
-                        : "Free event model maximized registration volume. You can introduce a VIP pass tier for extra revenue."}
-                    </p>
-                    <span className="text-[10px] text-purple-400 font-mono block">
-                      💡 Tip: Use Marketing AI to launch an Early Bird Campaign.
-                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        if (event.ticketType === "paid" && (stats.unpaidCount || 0) > 0) {
+                          setMainTab("overview");
+                          setAttendeeTab("unpaid");
+                        } else {
+                          setSelectedFormat(isPro ? "early_bird" : "instagram_post");
+                          setMainTab("marketing");
+                        }
+                      }}
+                      className="justify-start px-0 h-7 text-[11px] text-purple-300 hover:text-white hover:bg-transparent"
+                    >
+                      {event.ticketType === "paid" && (stats.unpaidCount || 0) > 0
+                        ? `→ Review ${stats.unpaidCount} unpaid ticket(s)`
+                        : "→ Draft campaign in Marketing AI"}
+                    </Button>
                   </div>
 
+                  {/* Pro-Only Insights 4-6 */}
+                  {isPro && (
+                    <>
+                      {/* Insight 4: Gate Bottleneck & Staffing Balance */}
+                      <div className="p-4 rounded-xl bg-purple-950/30 border border-purple-800/30 flex flex-col justify-between gap-3">
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2 text-purple-300 font-bold">
+                            <span>🚪 Gate Staffing & Throughput</span>
+                            <Badge
+                              variant="outline"
+                              className={`text-[10px] ${
+                                bottleneckGate
+                                  ? "border-red-500/40 text-red-300"
+                                  : "border-zinc-700 text-zinc-300"
+                              }`}
+                            >
+                              {gateMetrics.length} Gate{gateMetrics.length === 1 ? "" : "s"}
+                            </Badge>
+                          </div>
+                          <p className="leading-relaxed opacity-90">
+                            {bottleneckGate
+                              ? `${bottleneckGate.gateName} handles ${bottleneckGate.trafficSharePct}% of scans (${bottleneckGate.ratio}x load). Confirm physical queue length with gate staff.`
+                              : topGate
+                                ? `${topGate.gateName} leads with ${topGate.trafficSharePct}% of scan traffic (${topGate.scansPerMin}/min, avg ${topGate.avgGapSec || 0}s gap).`
+                                : "No QR gate telemetry logged yet. Assign staff devices to Gate 1, Gate 2, or VIP Gate during entry."}
+                          </p>
+                          <span className="text-[11px] text-purple-300/90 block">
+                            💡 {bottleneckGate
+                              ? `Redirect arrivals toward ${bottleneckGate.alternativeGates?.join(" & ") || "secondary gates"}.`
+                              : "Use multiple gate labels in QR Scanner to detect congestion early."}
+                          </span>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => openScannerForGate(topGate?.gateName || "Gate 1")}
+                          className="justify-start px-0 h-7 text-[11px] text-purple-300 hover:text-white hover:bg-transparent"
+                        >
+                          → Open Gate QR Scanner
+                        </Button>
+                      </div>
+
+                      {/* Insight 5: 24h Registration Velocity & Tier Demand */}
+                      <div className="p-4 rounded-xl bg-purple-950/30 border border-purple-800/30 flex flex-col justify-between gap-3">
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2 text-purple-300 font-bold">
+                            <span>📈 24h Booking Trend & Tiers</span>
+                            <Badge variant="outline" className="text-[10px] border-blue-500/40 text-blue-300">
+                              {regTrends.last24h ?? 0} in 24h
+                            </Badge>
+                          </div>
+                          <p className="leading-relaxed opacity-90">
+                            {regTrends.last24h ?? 0} bookings in last 24h vs {regTrends.prev24h ?? 0} prior 24h (
+                            {(regTrends.deltaPct ?? 0) > 0 ? `+${regTrends.deltaPct}` : `${regTrends.deltaPct ?? 0}`}
+                            %).{" "}
+                            {hottestTier
+                              ? `Top tier: "${hottestTier.name}" (${hottestTier.fillPct}% claimed).`
+                              : ""}
+                          </p>
+                          <span className="text-[11px] text-purple-300/90 block">
+                            💡 {(regTrends.deltaPct ?? 0) < 0
+                              ? "Momentum dipped—publish a speaker spotlight or deadline reminder today."
+                              : "Maintain velocity by asking registered attendees to share with colleagues."}
+                          </span>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            triggerCopilotQuestion(
+                              "Analyze my registration trend and recommend what promo message to post next."
+                            )
+                          }
+                          className="justify-start px-0 h-7 text-[11px] text-purple-300 hover:text-white hover:bg-transparent"
+                        >
+                          → Ask Copilot about growth trends
+                        </Button>
+                      </div>
+
+                      {/* Insight 6: Ticket Security & Duplicate Scan Posture */}
+                      <div className="p-4 rounded-xl bg-purple-950/30 border border-purple-800/30 flex flex-col justify-between gap-3">
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2 text-purple-300 font-bold">
+                            <span>🔐 Ticket Integrity & QR Security</span>
+                            <Badge
+                              variant="outline"
+                              className={`text-[10px] ${
+                                securityTotalCount > 0
+                                  ? "border-amber-500/40 text-amber-300"
+                                  : "border-emerald-500/40 text-emerald-300"
+                              }`}
+                            >
+                              {securityTotalCount > 0 ? `${securityTotalCount} Flagged` : "Clean"}
+                            </Badge>
+                          </div>
+                          <p className="leading-relaxed opacity-90">
+                            {securityTotalCount > 0
+                              ? `Detected ${intelSummary.duplicateScans ?? 0} duplicate and ${intelSummary.failedScans ?? 0} invalid/blocked QR scan attempts across gates.`
+                              : "Zero duplicate, forged, or cross-event QR attempts recorded so far."}
+                          </p>
+                          <span className="text-[11px] text-purple-300/90 block">
+                            💡 {securityTotalCount > 0
+                              ? "Instruct gate volunteers to verify photo ID for repeated duplicate tickets."
+                              : "All invalid, cancelled, and duplicate scans are audited automatically."}
+                          </span>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setMainTab("intelligence")}
+                          className="justify-start px-0 h-7 text-[11px] text-purple-300 hover:text-white hover:bg-transparent"
+                        >
+                          → Inspect Intelligence & Security Log
+                        </Button>
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 {!isPro && (
-                  <div className="pt-2">
+                  <div className="pt-2 space-y-3">
+                    <div className="rounded-xl border border-purple-500/30 bg-zinc-950/70 p-3.5 text-xs text-zinc-300 flex items-center justify-between gap-3">
+                      <span>
+                        🔒 <strong>Pro Analytics Locked:</strong> Event Health Rating, Gate Staffing & Bottleneck Telemetry, 24h Booking Velocity, QR Security Audit, and Live Intelligence Alerts are included in Pro.
+                      </span>
+                    </div>
                     <Button
                       size="sm"
                       onClick={() => {
@@ -919,13 +1310,35 @@ const EventDashboard = () => {
                       }}
                       className="w-full bg-gradient-to-r from-purple-600 to-pink-600 text-white font-semibold text-xs h-10"
                     >
-                      <Crown className="w-4 h-4 mr-1.5" /> Unlock Advanced AI Strategic Insights with Pro
+                      <Crown className="w-4 h-4 mr-1.5" /> Unlock All 6 Analytics & Intelligence Alerts with Pro
                     </Button>
                   </div>
                 )}
               </CardContent>
             </Card>
 
+          </TabsContent>
+
+          {/* TAB: EVENT INTELLIGENCE & PROACTIVE ALERTS (PRO ONLY) */}
+          <TabsContent value="intelligence" className="space-y-4">
+            {!isPro ? (
+              <ProFeatureLock
+                title="Evenza AI — Event Intelligence & Proactive Alerts"
+                description="Upgrade to Pro to unlock real-time attendance anomaly detection, per-gate entry bottleneck monitoring, 24h registration trends, and suspicious QR security alerts."
+                onUpgrade={() => {
+                  setUpgradeTrigger("analytics");
+                  setShowUpgradeModal(true);
+                }}
+              />
+            ) : (
+              <EventIntelligencePanel
+                eventId={eventId}
+                intelligence={intelligenceData}
+                isPro={isPro}
+                onAskCopilot={(question) => triggerCopilotQuestion(question)}
+                onOpenScanner={openScannerForGate}
+              />
+            )}
           </TabsContent>
         </Tabs>
       </div>
@@ -938,6 +1351,7 @@ const EventDashboard = () => {
           eventId={eventId}
           eventTitle={event.title}
           userId={userId}
+          initialGate={scannerGate}
         />
       )}
 
