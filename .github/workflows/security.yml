@@ -104,6 +104,9 @@ jobs:
          with:
            fetch-depth: 0
 
+       - name: Run Tests with Coverage
+         run: npx vitest run --coverage  
+           
        - name: SonarQube Scan
          uses: SonarSource/sonarqube-scan-action@v6
          env:
