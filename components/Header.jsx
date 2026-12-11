@@ -5,19 +5,23 @@ import React, { useState } from 'react';
 import { Button } from './ui/button';
 import { BarLoader } from "react-spinners";
 import { useStoreUserEffect } from '@/hooks/useStoreUserEffect';
-import { Building, CreditCard, Globe, History as HistoryIcon, Menu, Plus, Ticket, X } from 'lucide-react';
+import { Building, CreditCard, Globe, History as HistoryIcon, Menu, Plus, Ticket, UserCheck, X } from 'lucide-react';
 import { OnBoardingModal } from './OnBoardingModal';
 import { useOnboarding } from '@/hooks/use-onboarding';
 import SearchLocationBar from './SearchLocationBar';
 import UpgradeModal from './UpgradeModal';
+import FollowedHostsDialog from './FollowedHostsDialog';
 import { useConvexQuery } from '@/hooks/use-convex-query';
+import { useConvexAuth, useQuery } from 'convex/react';
 import { api } from '@/convex/_generated/api';
 import BrandSymbol from './BrandSymbol';
 
 const Header = () => {
   const { isLoading } = useStoreUserEffect();
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
+  const [showFollowedHostsModal, setShowFollowedHostsModal] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const { isAuthenticated } = useConvexAuth();
 
   const { showOnboarding, handleOnboardingComplete, handleOnboardingSkip } = useOnboarding();
 
@@ -25,6 +29,11 @@ const Header = () => {
   const { data: currentUser } = useConvexQuery(
     api.users.getCurrentUser
   );
+  const myFollowedHosts = useQuery(
+    api.users.getMyFollowedOrganizers,
+    isAuthenticated ? {} : "skip"
+  );
+  const followedCount = myFollowedHosts?.length ?? 0;
   const hasPro = currentUser?.plan === "pro" || has?.({ plan: "pro" });
 
   return (
@@ -52,6 +61,21 @@ const Header = () => {
             </Button>
 
             <SignedIn>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setShowFollowedHostsModal(true)}
+                aria-label="Show hosts you follow"
+                className="hidden sm:inline-flex items-center gap-1.5 text-xs px-2.5 border-zinc-800 bg-zinc-900/70 hover:bg-zinc-800 text-zinc-200"
+              >
+                <UserCheck className="w-3.5 h-3.5 text-purple-400" />
+                <span className="hidden lg:inline">Following</span>
+                <span className="px-1.5 py-0.2 rounded-full bg-purple-600/25 text-purple-300 text-[10px] font-semibold">
+                  {followedCount}
+                </span>
+              </Button>
+
               <Button size='sm' asChild className='hidden sm:inline-flex items-center gap-1.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-semibold text-xs sm:text-sm px-2.5 sm:px-3 shadow-md shadow-purple-500/25 border-none'>
                 <Link href={'/create-event'} className="flex items-center gap-1.5 text-white">
                   <Plus className='w-4 h-4 text-white' />
@@ -173,6 +197,19 @@ const Header = () => {
                   </Link>
                 </Button>
                 <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="justify-start text-xs sm:text-sm h-9 gap-2.5"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setShowFollowedHostsModal(true);
+                  }}
+                >
+                  <UserCheck className="w-4 h-4 text-purple-400" />
+                  <span>Following Hosts ({followedCount})</span>
+                </Button>
+                <Button
                   size="sm"
                   asChild
                   className="mt-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-semibold justify-center shadow-md shadow-purple-500/25 border-none h-9 text-xs"
@@ -212,6 +249,11 @@ const Header = () => {
         isOpen={showUpgradeModal}
         onClose={() => setShowUpgradeModal(false)}
         trigger="header"
+      />
+
+      <FollowedHostsDialog
+        isOpen={showFollowedHostsModal}
+        onClose={() => setShowFollowedHostsModal(false)}
       />
     </>
   );

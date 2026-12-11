@@ -127,6 +127,7 @@ export default defineSchema({
 
         //Customization...
         coverImage: v.optional(v.string()),
+        companyLogo: v.optional(v.string()),
         themeColor: v.optional(v.string()),
 
         //Timestamps
@@ -311,4 +312,66 @@ export default defineSchema({
         summary: v.optional(v.string()),
     })
     .index("by_event_id", ["eventId"]),
+
+    // QR Scan & Gate Telemetry Logs (Event Intelligence)
+    scanLogs: defineTable({
+        eventId: v.id("events"),
+        registrationId: v.optional(v.id("registrations")),
+        scannedByUserId: v.id("users"),
+        gateName: v.string(),
+        qrCode: v.string(),
+        outcome: v.union(
+            v.literal("success"),
+            v.literal("duplicate"),
+            v.literal("invalid_qr"),
+            v.literal("wrong_event"),
+            v.literal("cancelled")
+        ),
+        scannedAt: v.number(),
+    })
+    .index("by_event", ["eventId"])
+    .index("by_event_time", ["eventId", "scannedAt"])
+    .index("by_event_gate", ["eventId", "gateName"]),
+
+    // Proactive Event Intelligence Alerts (Rule-Based Anomaly & Trend Engine)
+    eventAlerts: defineTable({
+        eventId: v.id("events"),
+        category: v.union(
+            v.literal("attendance_anomaly"),
+            v.literal("entry_bottleneck"),
+            v.literal("registration_trend"),
+            v.literal("suspicious_qr")
+        ),
+        severity: v.union(
+            v.literal("info"),
+            v.literal("warning"),
+            v.literal("critical")
+        ),
+        title: v.string(),
+        message: v.string(),
+        recommendation: v.string(),
+        dedupKey: v.string(),
+        gateName: v.optional(v.string()),
+        metrics: v.optional(
+            v.object({
+                currentValue: v.optional(v.number()),
+                baselineValue: v.optional(v.number()),
+                ratio: v.optional(v.number()),
+                gateSharePct: v.optional(v.number()),
+            })
+        ),
+        status: v.union(
+            v.literal("active"),
+            v.literal("acknowledged"),
+            v.literal("resolved")
+        ),
+        aiExplanation: v.optional(v.string()),
+        acknowledgedBy: v.optional(v.id("users")),
+        acknowledgedAt: v.optional(v.number()),
+        createdAt: v.number(),
+        updatedAt: v.number(),
+    })
+    .index("by_event", ["eventId"])
+    .index("by_event_status", ["eventId", "status"])
+    .index("by_event_dedup", ["eventId", "dedupKey"]),
 })

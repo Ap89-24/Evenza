@@ -336,6 +336,61 @@ export const getOrganizerFollowersCount = query({
   },
 });
 
+// List organizers followed by the authenticated user (zero organizer PII leaked)
+export const getMyFollowedOrganizers = query({
+  args: {},
+  handler: async (ctx) => {
+    const user = await getAuthenticatedUser(ctx);
+    if (!user) return [];
+
+    const followRows = await ctx.db
+      .query("organizerFollowers")
+      .withIndex("by_follower", (q) => q.eq("followerUserId", user._id))
+      .collect();
+
+    const now = Date.now();
+    const followedHosts = [];
+
+    for (const row of followRows) {
+      const organizer = await ctx.db.get(row.organizerId);
+      if (!organizer) continue;
+
+      const [followerRows, hostEvents] = await Promise.all([
+        ctx.db
+          .query("organizerFollowers")
+          .withIndex("by_organizer", (q) => q.eq("organizerId", organizer._id))
+          .collect(),
+        ctx.db
+          .query("events")
+          .withIndex("by_organizer", (q) => q.eq("organizerId", organizer._id))
+          .collect(),
+      ]);
+
+      const activeUpcoming = hostEvents
+        .filter((ev) => (ev.endDate || ev.startDate || 0) >= now)
+        .sort((a, b) => a.startDate - b.startDate);
+
+      followedHosts.push({
+        organizerId: organizer._id,
+        name: organizer.name || "Evenza Host",
+        profileImageUrl: organizer.profileImageUrl || null,
+        followedAt: row.createdAt,
+        followersCount: followerRows.length,
+        upcomingEventsCount: activeUpcoming.length,
+        upcomingEvents: activeUpcoming.slice(0, 3).map((ev) => ({
+          _id: ev._id,
+          title: ev.title,
+          slug: ev.slug,
+          startDate: ev.startDate,
+          city: ev.city,
+        })),
+      });
+    }
+
+    return followedHosts.sort((a, b) => b.followedAt - a.followedAt);
+  },
+});
+
 // Internal query only (never expose arbitrary user lookup by Clerk ID publicly)
 export const getUserByClerkId = internalQuery({
   args: { clerkUserId: v.string() },

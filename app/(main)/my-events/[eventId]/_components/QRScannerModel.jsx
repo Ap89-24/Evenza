@@ -16,6 +16,7 @@ import {
   IndianRupee,
   Keyboard,
   Loader2,
+  MapPin,
   QrCode,
   RefreshCw,
   Search,
@@ -76,11 +77,23 @@ const triggerHaptic = (type = "success") => {
   }
 };
 
-const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
+const GATE_PRESETS = ["Gate 1", "Gate 2", "Gate 3", "VIP Gate"];
+
+const QRScannerModel = ({
+  isOpen,
+  onClose,
+  eventId,
+  eventTitle,
+  userId,
+  initialGate = "Gate 1",
+}) => {
   // Navigation tabs: 'scan' | 'manual'
   const [activeTab, setActiveTab] = useState("scan");
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [facingMode, setFacingMode] = useState("environment"); // back camera
+  const [selectedGateOverride, setSelectedGateOverride] = useState(null);
+  const [customGateMode, setCustomGateMode] = useState(false);
+  const selectedGate = selectedGateOverride ?? (initialGate || "Gate 1");
 
   // Camera state (derived session key avoids synchronous setState inside effects)
   const [readySessionKey, setReadySessionKey] = useState(null);
@@ -109,6 +122,9 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
 
   // Direct Convex mutation so errors propagate into try/catch cleanly
   const checkInAttendee = useMutation(api.registrations.checkInAttendee);
+  const recordFailedScanAttempt = useMutation(
+    api.intelligence.recordFailedScanAttempt
+  );
 
   const currentSessionKey = `${isOpen}-${activeTab}-${scanStep}-${facingMode}-${retryNonce}`;
   const showScannerReady =
@@ -168,6 +184,7 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
         const response = await checkInAttendee({
           qrCode: cleanCode,
           eventId: eventId,
+          gateName: selectedGate,
           markAsPaid: false,
         });
 
@@ -222,9 +239,24 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
           throw new Error(response.message || "Failed to check in attendee.");
         }
       } catch (err) {
+        const message = err?.message || "Failed to process ticket code.";
+        if (eventId && cleanCode) {
+          const lowerMsg = message.toLowerCase();
+          const reason = lowerMsg.includes("different event")
+            ? "wrong_event"
+            : lowerMsg.includes("cancelled")
+              ? "cancelled"
+              : "invalid_qr";
+          recordFailedScanAttempt({
+            eventId,
+            qrCode: cleanCode,
+            gateName: selectedGate,
+            reason,
+          }).catch(() => {});
+        }
         if (soundEnabled) playScanAudio("warning");
         triggerHaptic("warning");
-        toast.error(err?.message || "Failed to process ticket code.");
+        toast.error(message);
         scanLockRef.current = false;
         setScanStep("idle");
         setRetryNonce((n) => n + 1);
@@ -232,7 +264,14 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
         setIsProcessingCheckIn(false);
       }
     },
-    [checkInAttendee, eventId, soundEnabled, stopScanner]
+    [
+      checkInAttendee,
+      eventId,
+      recordFailedScanAttempt,
+      selectedGate,
+      soundEnabled,
+      stopScanner,
+    ]
   );
 
   // Confirm offline payment collected at venue gate
@@ -243,6 +282,7 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
       const res = await checkInAttendee({
         qrCode: scannedResult.qrCode,
         eventId: eventId,
+        gateName: selectedGate,
         markAsPaid: true,
         amountPaid: Number(amountToCollect),
         paymentMethod: paymentMethod,
@@ -340,7 +380,7 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
         try {
           probeStream = await navigator.mediaDevices.getUserMedia({ video: true });
         } catch (permErr) {
-          console.error("Camera access failed:", permErr);
+          console.warn("Camera access failed:", permErr);
           const permReason =
             typeof permErr === "string"
               ? permErr
@@ -348,7 +388,7 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
           if (isMounted) {
             setCameraErrorState({
               key: sessionKey,
-              message: `Camera unavailable (${permReason}). Please allow camera access or switch to Manual Ticket ID.`,
+              message: `Camera unavailable (${permReason}). Please allow camera access, upload a QR image, or switch to Manual Ticket ID.`,
             });
           }
           return;
@@ -403,12 +443,15 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
           await stopScannerHardware();
         }
 
-        // Fallback to plain string facingMode on a FRESH Html5Qrcode instance
-        if (!started && isMounted) {
+        // Fallback to facingMode (and opposite facingMode on desktop/single-cam devices)
+        const fallbackModes =
+          facingMode === "environment" ? ["environment", "user"] : ["user", "environment"];
+        for (const mode of fallbackModes) {
+          if (started || !isMounted) break;
           try {
             const fallbackScanner = new Html5Qrcode("qr-reader-container");
             scannerRef.current = fallbackScanner;
-            await fallbackScanner.start({ facingMode }, config, onDetected, () => {});
+            await fallbackScanner.start({ facingMode: mode }, config, onDetected, () => {});
             started = true;
           } catch (facingErr) {
             lastErr = facingErr;
@@ -417,7 +460,18 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
         }
 
         if (!started) {
-          throw lastErr || new Error("Could not initialize any video input device.");
+          const errDetail =
+            typeof lastErr === "string"
+              ? lastErr
+              : lastErr?.message || lastErr?.name || "no usable video input device found";
+          console.warn("Scanner startup fallback:", errDetail);
+          if (isMounted) {
+            setCameraErrorState({
+              key: sessionKey,
+              message: `Camera could not start (${errDetail}). You can retry, upload a QR image, or switch to Manual Ticket ID.`,
+            });
+          }
+          return;
         }
 
         if (isMounted) {
@@ -425,15 +479,15 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
           setCameraErrorState(null);
         }
       } catch (err) {
-        console.error("Scanner startup error:", err);
         const errDetail =
           typeof err === "string"
             ? err
             : err?.message || err?.name || "device error";
+        console.warn("Scanner startup warning:", errDetail);
         if (isMounted) {
           setCameraErrorState({
             key: sessionKey,
-            message: `Unable to start camera (${errDetail}). Please retry or use Manual Ticket ID.`,
+            message: `Unable to start camera (${errDetail}). Please retry, upload a QR image, or use Manual Ticket ID.`,
           });
         }
       }
@@ -464,6 +518,8 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
       onOpenChange={(open) => {
         if (!open) {
           stopScanner();
+          setSelectedGateOverride(null);
+          setCustomGateMode(false);
           onClose();
         }
       }}
@@ -500,6 +556,64 @@ const QRScannerModel = ({ isOpen, onClose, eventId, eventTitle, userId }) => {
             </DialogDescription>
           )}
         </DialogHeader>
+
+        {/* Entry Gate Selector (tracks per-gate bottleneck & security analytics) */}
+        <div className="rounded-xl bg-zinc-900/80 border border-zinc-800 p-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-zinc-400 flex items-center gap-1.5">
+              <MapPin className="w-3.5 h-3.5 text-purple-400" />
+              Active Scanner Gate:
+            </span>
+            <Badge
+              variant="outline"
+              className="text-[11px] border-purple-500/40 bg-purple-500/10 text-purple-300"
+            >
+              {selectedGate}
+            </Badge>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {GATE_PRESETS.map((gate) => {
+              const active = selectedGate === gate && !customGateMode;
+              return (
+                <button
+                  key={gate}
+                  type="button"
+                  onClick={() => {
+                    setCustomGateMode(false);
+                    setSelectedGateOverride(gate);
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors border ${
+                    active
+                      ? "bg-purple-600 text-white border-purple-500"
+                      : "bg-zinc-950 text-zinc-400 border-zinc-800 hover:text-zinc-200"
+                  }`}
+                >
+                  {gate}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setCustomGateMode((prev) => !prev)}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors border ${
+                customGateMode || !GATE_PRESETS.includes(selectedGate)
+                  ? "bg-purple-600/20 text-purple-300 border-purple-500/40"
+                  : "bg-zinc-950 text-zinc-400 border-zinc-800 hover:text-zinc-200"
+              }`}
+            >
+              Custom
+            </button>
+          </div>
+          {(customGateMode || !GATE_PRESETS.includes(selectedGate)) && (
+            <Input
+              value={selectedGate}
+              maxLength={40}
+              onChange={(e) => setSelectedGateOverride(e.target.value || "Gate 1")}
+              placeholder="e.g. North Gate, Hall B..."
+              className="h-8 text-xs bg-zinc-950 border-zinc-800 text-zinc-100"
+            />
+          )}
+        </div>
 
         {/* View Mode Switching Tabs (when idle) */}
         {scanStep === "idle" && (
