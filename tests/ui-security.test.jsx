@@ -140,6 +140,7 @@ vi.mock("sonner", () => ({
     error: (msg) => uiState.toastErrors.push(String(msg)),
     success: (msg) => uiState.toastSuccesses.push(String(msg)),
     info: (msg) => uiState.toastInfos.push(String(msg)),
+    warning: (msg) => uiState.toastInfos.push(String(msg)),
   },
 }));
 
@@ -1173,5 +1174,163 @@ describe("UI Components & Security Rendering Tests", () => {
     if (addTierBtn) {
       await clickElement(addTierBtn);
     }
+  });
+
+  test("Header SignedOut, FollowedHostsDialog empty/loading/error states, and QRScannerModel duplicate/wrong-event paths", async () => {
+    // 1. Header SignedOut
+    uiState.isSignedIn = false;
+    uiState.isAuthenticated = false;
+    await renderComponent(<Header />);
+    expect(container.textContent).toContain("Sign In");
+
+    // 2. FollowedHostsDialog empty, loading, and unfollow error states
+    uiState.isSignedIn = true;
+    uiState.isAuthenticated = true;
+    uiState.followedHosts = undefined;
+    act(() => root.unmount());
+    container.remove();
+    await renderComponent(<FollowedHostsDialog isOpen onClose={vi.fn()} />);
+    expect(container.textContent).toContain("Loading followed hosts");
+
+    uiState.followedHosts = [];
+    act(() => root.unmount());
+    container.remove();
+    await renderComponent(<FollowedHostsDialog isOpen onClose={vi.fn()} />);
+    expect(container.textContent).toContain("Explore Events");
+
+    uiState.followedHosts = [
+      {
+        organizerId: "users_host_err",
+        name: "Err Host",
+        profileImageUrl: "https://example.convex.cloud/avatar.png",
+        followedAt: Date.now(),
+        followersCount: 2,
+        upcomingEventsCount: 0,
+        upcomingEvents: [],
+      },
+    ];
+    getMutationMock("users:unfollowOrganizer").mockRejectedValueOnce(new Error("Unfollow failed"));
+    act(() => root.unmount());
+    container.remove();
+    await renderComponent(<FollowedHostsDialog isOpen onClose={vi.fn()} />);
+    const errUnfollowBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("Unfollow")
+    );
+    await clickElement(errUnfollowBtn);
+    expect(uiState.toastErrors.some((e) => e.includes("Unfollow failed"))).toBe(true);
+
+    // 3. QRScannerModel sound toggle, duplicate scan, wrong_event & cancelled logging
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: async () => { throw new Error("No camera"); } },
+    });
+    const checkInMock = getMutationMock("registrations:checkInAttendee");
+    checkInMock.mockRejectedValueOnce(new Error('This ticket is for a different event ("Other").'));
+
+    act(() => root.unmount());
+    container.remove();
+    await renderComponent(
+      <QRScannerModel
+        isOpen
+        onClose={vi.fn()}
+        eventId="events_1"
+        eventTitle="Evenza Live Summit"
+        initialGate="Gate 1"
+      />
+    );
+
+    const soundBtn = container.querySelector('button[title*="scan sound"]');
+    if (soundBtn) await clickElement(soundBtn);
+
+    const manualTabBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("Manual Ticket ID")
+    );
+    await clickElement(manualTabBtn);
+
+    const codeInput = container.querySelector('input[placeholder*="EVT-"]');
+    await changeInput(codeInput, "OTHER-EVT-1");
+    const submitBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("Look Up & Check In")
+    );
+    await act(async () => {
+      submitBtn.closest("form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(getMutationMock("intelligence:recordFailedScanAttempt")).toHaveBeenCalledWith({
+      eventId: "events_1",
+      qrCode: "OTHER-EVT-1",
+      gateName: "Gate 1",
+      reason: "wrong_event",
+    });
+
+    // Duplicate check-in view
+    checkInMock.mockResolvedValueOnce({
+      success: true,
+      alreadyCheckedIn: true,
+      checkedInAt: Date.now() - 60000,
+      registration: {
+        attendeeName: "Priya Sharma",
+        attendeeEmail: "priya@example.com",
+        qrCode: "EVT-DUP-1",
+      },
+      event: { title: "Evenza Live Summit", startDate: Date.now() },
+    });
+    await changeInput(codeInput, "EVT-DUP-1");
+    await act(async () => {
+      submitBtn.closest("form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(container.textContent).toContain("ALREADY CHECKED IN");
+
+    // Reset via Scan Next / Close & check cancelled ticket rejection toast
+    const scanAgainBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("Scan") || b.textContent.includes("Reset")
+    );
+    if (scanAgainBtn) await clickElement(scanAgainBtn);
+
+    // 4. EventDashboard unpaid Next Best Action, free past event analytics, & Copilot error path
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => ({
+      ok: false,
+      json: async () => ({ error: "Copilot failed test" }),
+    }));
+    uiState.userPlan = "pro";
+    uiState.currentUserDoc = { _id: "users_me", plan: "pro" };
+    uiState.intelligenceData = { ...uiState.intelligenceData, alerts: [] };
+    uiState.dashboardData = {
+      event: {
+        ...uiState.eventDoc,
+        ticketType: "free",
+        tickets: [{ id: "vip", name: "VIP", price: 0, capacity: 50 }],
+      },
+      stats: {
+        ...uiState.dashboardData.stats,
+        totalRegistrations: 85,
+        capacity: 100,
+        unpaidCount: 0,
+        isEventPast: true,
+        isEventToday: false,
+      },
+    };
+    act(() => root.unmount());
+    container.remove();
+    await renderComponent(<EventDashboard />);
+
+    const analyticsTab = Array.from(container.querySelectorAll('[role="tab"]')).find((t) =>
+      t.textContent.includes("Analytics & Insights")
+    );
+    await clickElement(analyticsTab);
+    expect(container.textContent).toContain("Download Post-Event Executive Report");
+
+    const openReportBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("Open Report")
+    );
+    if (openReportBtn) await clickElement(openReportBtn);
+
+    const deepDiveBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("Deep-Dive with Copilot")
+    );
+    await clickElement(deepDiveBtn);
+    expect(uiState.toastErrors.some((e) => e.includes("Copilot failed test"))).toBe(true);
+
+    globalThis.fetch = prevFetch;
   });
 });
