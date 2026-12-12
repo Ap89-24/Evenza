@@ -13,12 +13,18 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    include: ["tests/**/*.test.{js,mjs,ts}"],
+    include: ["tests/**/*.test.{js,mjs,ts,jsx}"],
     setupFiles: ["./tests/vitest-setup.mjs"],
     coverage: {
       provider: "v8",
       reporter: ["text", "lcov"],
-      include: ["convex/**/*.js", "app/api/**/*.js", "lib/**/*.js"],
+      include: [
+        "convex/**/*.js",
+        "app/api/**/*.js",
+        "app/**/*.jsx",
+        "components/**/*.jsx",
+        "lib/**/*.js",
+      ],
       exclude: ["convex/_generated/**"],
     },
   },
