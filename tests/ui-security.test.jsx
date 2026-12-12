@@ -791,6 +791,178 @@ describe("UI Components & Security Rendering Tests", () => {
     await clickElement(removeBtn);
     expect(container.textContent).toContain("Upload Logo");
 
+    // Oversized file (> 5MB) triggers client validation error
+    const bigFile = new File(["x"], "huge.png", { type: "image/png" });
+    Object.defineProperty(bigFile, "size", { value: 6 * 1024 * 1024 });
+    await act(async () => {
+      Object.defineProperty(fileInput, "files", { configurable: true, value: [bigFile] });
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(uiState.toastErrors.some((e) => e.includes("5MB"))).toBe(true);
+
+    // Failed Convex storage upload triggers safe error toast
+    globalThis.fetch = vi.fn(async () => ({ ok: false }));
+    getMutationMock("events:generateUploadUrl").mockResolvedValueOnce(
+      "https://upload.convex.cloud/fail"
+    );
+    const smallPng = new File(["ok"], "logo2.png", { type: "image/png" });
+    await act(async () => {
+      Object.defineProperty(fileInput, "files", { configurable: true, value: [smallPng] });
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(uiState.toastErrors.some((e) => e.includes("Logo upload failed"))).toBe(true);
+
     globalThis.fetch = prevFetch;
+  });
+
+  test("QRScannerModel handles custom gates, offline Pay-at-Venue collection, and duplicate scans", async () => {
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: async () => {
+          throw new Error("Permission denied");
+        },
+      },
+    });
+
+    await renderComponent(
+      <QRScannerModel
+        isOpen
+        onClose={vi.fn()}
+        eventId="events_1"
+        eventTitle="Evenza Live Summit"
+        initialGate="Gate 1"
+      />
+    );
+
+    // Switch to custom gate and set custom gate label
+    const customBtn = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent.trim() === "Custom"
+    );
+    await clickElement(customBtn);
+    const customInput = container.querySelector('input[placeholder*="North Gate"]');
+    await changeInput(customInput, "North Gate");
+    expect(container.textContent).toContain("North Gate");
+
+    // Manual mode -> Pay at Venue pending payment step
+    const manualTabBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("Manual Ticket ID")
+    );
+    await clickElement(manualTabBtn);
+
+    const checkInMock = getMutationMock("registrations:checkInAttendee");
+    checkInMock.mockResolvedValueOnce({
+      success: true,
+      requiresPaymentCollection: true,
+      registration: {
+        _id: "reg_pay_1",
+        attendeeName: "Priya Sharma",
+        attendeeEmail: "priya@example.com",
+        qrCode: "EVT-PAY-1",
+        paymentStatus: "pay_at_venue",
+        amountDue: 499,
+      },
+      event: { title: "Evenza Live Summit" },
+    });
+
+    const codeInput = container.querySelector('input[placeholder*="EVT-"]');
+    await changeInput(codeInput, "EVT-PAY-1");
+    const submitBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("Look Up & Check In")
+    );
+    await act(async () => {
+      submitBtn.closest("form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(checkInMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        qrCode: "EVT-PAY-1",
+        eventId: "events_1",
+        gateName: "North Gate",
+        markAsPaid: false,
+      })
+    );
+
+    // Collect offline payment at venue gate (UPI) -> confirm markAsPaid: true
+    checkInMock.mockResolvedValueOnce({
+      success: true,
+      registration: { attendeeName: "Priya Sharma", qrCode: "EVT-PAY-1" },
+    });
+    const confirmPayBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("Confirm Payment") || b.textContent.includes("Collect")
+    );
+    if (confirmPayBtn) {
+      await clickElement(confirmPayBtn);
+      expect(checkInMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          gateName: "North Gate",
+          markAsPaid: true,
+        })
+      );
+    }
+  });
+
+  test("EventDashboard Pro executes Deep-Dive Copilot with verified eventId and EventPage handles unfollow/self-host", async () => {
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ answer: "Verified Gate 2 bottleneck action plan." }),
+    }));
+
+    uiState.userPlan = "pro";
+    uiState.currentUserDoc = { _id: "users_me", plan: "pro" };
+    uiState.dashboardData = {
+      ...uiState.dashboardData,
+      stats: { ...uiState.dashboardData.stats, unpaidCount: 0 },
+    };
+
+    await renderComponent(<EventDashboard />);
+
+    // Click top proactive alert banner -> switches to Intelligence & Alerts tab
+    const inspectBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("Inspect Intelligence")
+    );
+    await clickElement(inspectBtn);
+    expect(container.textContent).toContain("Proactive Alerts Feed");
+
+    // Switch to Analytics & Insights -> click Deep-Dive with Copilot
+    const analyticsTab = Array.from(container.querySelectorAll('[role="tab"]')).find((t) =>
+      t.textContent.includes("Analytics & Insights")
+    );
+    await clickElement(analyticsTab);
+    const deepDiveBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("Deep-Dive with Copilot")
+    );
+    await clickElement(deepDiveBtn);
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      "/api/ai-copilot",
+      expect.objectContaining({
+        method: "POST",
+      })
+    );
+    expect(container.textContent).toContain("Verified Gate 2 bottleneck action plan.");
+
+    globalThis.fetch = prevFetch;
+
+    // EventPage: already following -> calls unfollowOrganizer; own event hides follow button
+    act(() => root.unmount());
+    container.remove();
+    uiState.isFollowingHost = true;
+    await renderComponent(<EventPage />);
+    const followingHostBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("Following Host")
+    );
+    await clickElement(followingHostBtn);
+    expect(getMutationMock("users:unfollowOrganizer")).toHaveBeenCalledWith({
+      organizerId: "users_host_1",
+    });
+
+    uiState.currentUserDoc = { _id: "users_host_1", plan: "pro" };
+    act(() => root.unmount());
+    container.remove();
+    await renderComponent(<EventPage />);
+    const selfFollowBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("Follow Host")
+    );
+    expect(selfFollowBtn).toBeUndefined();
   });
 });

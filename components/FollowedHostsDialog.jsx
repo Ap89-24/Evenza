@@ -40,7 +40,7 @@ function toSafeImageUrl(value) {
 
 export default function FollowedHostsDialog({ isOpen, onClose }) {
   const { isAuthenticated } = useConvexAuth();
-  const [unfollowingId, setUnfollowingId] = useState(null);
+  const [unfollowingId, setUnfollowingId] = useState("");
 
   const followedHosts = useQuery(
     api.users.getMyFollowedOrganizers,
@@ -56,7 +56,7 @@ export default function FollowedHostsDialog({ isOpen, onClose }) {
     } catch (err) {
       toast.error(err?.message || "Failed to unfollow organizer.");
     } finally {
-      setUnfollowingId(null);
+      setUnfollowingId("");
     }
   };
 

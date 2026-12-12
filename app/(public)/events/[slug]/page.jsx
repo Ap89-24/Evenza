@@ -86,9 +86,11 @@ const EventPage = () => {
   const unfollowOrganizer = useMutation(api.users.unfollowOrganizer);
 
   const following = Boolean(isFollowingHost);
-  const isOwnHost =
-    Boolean(currentUser?._id && event?.organizerId) &&
-    currentUser._id === event.organizerId;
+  const isOwnHost = Boolean(
+    currentUser?._id &&
+      event?.organizerId &&
+      currentUser._id === event?.organizerId
+  );
 
   const handleToggleFollow = async () => {
     if (!user || !isAuthenticated) {
