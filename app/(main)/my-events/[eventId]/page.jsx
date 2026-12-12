@@ -360,7 +360,7 @@ const EventDashboard = () => {
   const triggerCopilotQuestion = (question) => {
     setMainTab("copilot");
     if (isPro) {
-      handleCopilotSubmit(question);
+      void handleCopilotSubmit(question);
     } else {
       setUpgradeTrigger("copilot");
       setShowUpgradeModal(true);

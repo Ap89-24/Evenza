@@ -1040,6 +1040,15 @@ test("10. Follow Host persists to DB, blocks self-follow/unauth, and leaks zero 
     false
   );
   assert.deepEqual(await users.getMyFollowedOrganizers._handler(bobCtx, {}), []);
+
+  // Orphaned follow row when organizer record no longer exists is skipped gracefully
+  env.tables.organizerFollowers.push({
+    _id: "organizerFollowers_orphan",
+    organizerId: "users_deleted",
+    followerUserId: "users_bob",
+    createdAt: Date.now(),
+  });
+  assert.deepEqual(await users.getMyFollowedOrganizers._handler(bobCtx, {}), []);
 });
 
 // ===========================================================================
@@ -1079,6 +1088,18 @@ test("11. createEvent validates companyLogo URL and persists optional logo safel
   });
   const savedEvent = await env.makeCtx().db.get(createdId);
   assert.equal(savedEvent.companyLogo, validLogo);
+
+  // registerForEvent triggers registration intelligence monitoring safely
+  const bobCtx = env.makeCtx({ tokenIdentifier: "https://issuer.test|bob_sub" });
+  const regId = await registrations.registerForEvent._handler(bobCtx, {
+    eventId: createdId,
+    attendeeName: "Bob Attendee",
+    attendeeEmail: "bob@example.com",
+    ticketQuantity: 1,
+  });
+  assert.ok(regId);
+  const updatedEvent = await env.makeCtx().db.get(createdId);
+  assert.equal(updatedEvent.registrationCount, 1);
 });
 
 // ===========================================================================
