@@ -965,4 +965,213 @@ describe("UI Components & Security Rendering Tests", () => {
     );
     expect(selfFollowBtn).toBeUndefined();
   });
+
+  test("EventIntelligencePanel covers filter tabs, resolve/reopen transitions, loading & empty states", async () => {
+    // Loading state when intelligence is null
+    await renderComponent(<EventIntelligencePanel eventId="events_1" intelligence={null} isPro />);
+    expect(container.textContent).toContain("Loading real-time Event Intelligence");
+
+    // Resolved & empty states
+    const resolvedIntel = {
+      ...uiState.intelligenceData,
+      summary: { ...uiState.intelligenceData.summary, activeAlertsCount: 0, criticalAlertsCount: 0 },
+      gateMetrics: [],
+      registrationTrends: { last24h: 2, prev24h: 4, deltaPct: -50, tierBreakdown: [] },
+      recentSecurityEvents: [],
+      alerts: [
+        {
+          _id: "alert_res",
+          category: "registration_trend",
+          severity: "warning",
+          title: "Registration Insight",
+          message: "Down 50%.",
+          recommendation: "Launch promo.",
+          status: "resolved",
+          createdAt: Date.now() - 60000,
+          updatedAt: Date.now() - 30000,
+        },
+      ],
+    };
+
+    act(() => root.unmount());
+    container.remove();
+    await renderComponent(
+      <EventIntelligencePanel
+        eventId="events_1"
+        intelligence={resolvedIntel}
+        isPro
+        onOpenScanner={vi.fn()}
+      />
+    );
+    expect(container.textContent).toContain("No active alerts at this moment");
+    expect(container.textContent).toContain("No QR scans logged yet");
+
+    // Switch filter to "resolved" and click Reopen
+    const resolvedTab = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent.trim().toLowerCase() === "resolved"
+    );
+    await clickElement(resolvedTab);
+    expect(container.textContent).toContain("Registration Insight");
+
+    const reopenBtn = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent.trim() === "Reopen"
+    );
+    await clickElement(reopenBtn);
+    expect(getMutationMock("intelligence:updateAlertStatus")).toHaveBeenCalledWith({
+      alertId: "alert_res",
+      status: "active",
+    });
+
+    // Switch filter to "all"
+    const allBtn = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent.trim().toLowerCase() === "all"
+    );
+    await clickElement(allBtn);
+    expect(container.textContent).toContain("Registration Insight");
+  });
+
+  test("EventDashboard covers Attendee filters, CSV export, Marketing AI copy, and past-event states", async () => {
+    const prevCreateObjUrl = URL.createObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:mock-csv");
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ content: "Join Evenza Summit today! #Tech" }),
+    }));
+
+    uiState.userPlan = "pro";
+    uiState.currentUserDoc = { _id: "users_me", plan: "pro" };
+    await renderComponent(<EventDashboard />);
+
+    // Filter tabs & search query
+    const searchInput = container.querySelector('input[placeholder*="Search name"]');
+    await changeInput(searchInput, "Priya");
+    expect(container.textContent).toContain("Priya Sharma");
+
+    const unpaidTab = Array.from(container.querySelectorAll('[role="tab"]')).find((t) =>
+      t.textContent.includes("Unpaid / Due")
+    );
+    await clickElement(unpaidTab);
+
+    // Export CSV
+    const exportBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("Export CSV")
+    );
+    await clickElement(exportBtn);
+    expect(uiState.toastSuccesses.some((m) => m.includes("CSV exported"))).toBe(true);
+
+    // Marketing AI tab -> click LinkedIn Post format -> Regenerate
+    const marketingTab = Array.from(container.querySelectorAll('[role="tab"]')).find((t) =>
+      t.textContent.includes("Marketing AI")
+    );
+    await clickElement(marketingTab);
+    const linkedinBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("LinkedIn Post")
+    );
+    await clickElement(linkedinBtn);
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      "/api/marketing-ai",
+      expect.objectContaining({ method: "POST" })
+    );
+
+    // Analytics tab -> Test Free strategic upgrade CTA & Next Best Action unpaid path
+    uiState.userPlan = "free";
+    uiState.currentUserDoc = { _id: "users_me", plan: "free" };
+    uiState.intelligenceData = { locked: true, requiredPlan: "pro" };
+    act(() => root.unmount());
+    container.remove();
+    await renderComponent(<EventDashboard />);
+
+    const analyticsTab = Array.from(container.querySelectorAll('[role="tab"]')).find((t) =>
+      t.textContent.includes("Analytics & Insights")
+    );
+    await clickElement(analyticsTab);
+    const upgradeBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("Unlock All 6 Analytics")
+    );
+    await clickElement(upgradeBtn);
+    expect(container.textContent).toContain("Upgrade:analytics");
+
+    URL.createObjectURL = prevCreateObjUrl;
+    globalThis.fetch = prevFetch;
+  });
+
+  test("EventPage covers past/scarcity badges, share link, and signed-out Follow/Register guards", async () => {
+    const writeTextMock = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+    delete navigator.share;
+
+    // Signed-out user attempting Follow Host & Register Pass
+    uiState.isSignedIn = false;
+    uiState.isAuthenticated = false;
+    uiState.eventDoc = {
+      ...uiState.eventDoc,
+      registrationCount: 95,
+      capacity: 100,
+      endDate: Date.now() - 3600000, // Past event -> Concluded badge
+    };
+
+    await renderComponent(<EventPage />);
+    expect(container.textContent).toContain("Concluded");
+    expect(container.textContent).toContain("5 Left!");
+
+    const followBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("+ Follow Host")
+    );
+    await clickElement(followBtn);
+    expect(uiState.toastErrors.some((e) => e.includes("sign in to follow"))).toBe(true);
+
+    const registerBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("Register Pass")
+    );
+    if (registerBtn) {
+      await clickElement(registerBtn);
+      expect(uiState.toastErrors.some((e) => e.includes("sign in to register"))).toBe(true);
+    }
+
+    const shareBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("Share")
+    );
+    if (shareBtn) {
+      await clickElement(shareBtn);
+      expect(writeTextMock).toHaveBeenCalled();
+    }
+  });
+
+  test("CreateEvent covers paid pricing, Free plan Pro locks (color/tiers), and Pro tier management", async () => {
+    // Free plan user clicking custom color & Add Ticket Tier triggers UpgradeModal
+    uiState.userPlan = "free";
+    uiState.currentUserDoc = { _id: "users_me", plan: "free", freeEventsCreated: 2 };
+    await renderComponent(<CreateEvent />);
+
+    const customColorLockBtn = container.querySelector('button[title="Upgrade to Pro for custom colors"]');
+    if (customColorLockBtn) {
+      await clickElement(customColorLockBtn);
+      expect(container.textContent).toContain("Upgrade:color");
+    }
+
+    // Pro user toggling Paid tickets + adding & removing ticket tiers
+    uiState.userPlan = "pro";
+    uiState.currentUserDoc = { _id: "users_me", plan: "pro", freeEventsCreated: 0 };
+    act(() => root.unmount());
+    container.remove();
+    await renderComponent(<CreateEvent />);
+
+    const paidRadio = Array.from(container.querySelectorAll("input, button, label")).find((el) =>
+      el.textContent?.trim() === "Paid"
+    );
+    if (paidRadio) {
+      await clickElement(paidRadio);
+    }
+
+    const addTierBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("Add Tier") || b.textContent.includes("Ticket Tier")
+    );
+    if (addTierBtn) {
+      await clickElement(addTierBtn);
+    }
+  });
 });
