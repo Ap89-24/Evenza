@@ -1080,3 +1080,332 @@ test("11. createEvent validates companyLogo URL and persists optional logo safel
   const savedEvent = await env.makeCtx().db.get(createdId);
   assert.equal(savedEvent.companyLogo, validLogo);
 });
+
+// ===========================================================================
+// 12. Intelligence Rules Coverage: Spikes, Low Turnout, Trends, Duplicates
+// ===========================================================================
+test("12. Event Intelligence covers spike, low turnout, duplicate/cancelled scans, and trend rules", async () => {
+  const now = Date.now();
+  const base = baseFixture();
+  base.users[0].plan = "pro";
+  base.events[0].startDate = now - 60 * 60 * 1000;
+  base.events[0].endDate = now + 2 * 60 * 60 * 1000;
+  base.events[0].tickets = [
+    { id: "vip", name: "VIP Pass", price: 1500, capacity: 10 },
+    { id: "reg", name: "Regular", price: 500, capacity: 40 },
+  ];
+
+  // Add registrations: 8 VIP sold (80% fill), plus 14 Regular in prior/last 24h to trigger drop/tier rules
+  for (let i = 1; i <= 8; i++) {
+    base.registrations.push({
+      _id: `registrations_vip_${i}`,
+      eventId: "events_1",
+      userId: "users_alice",
+      attendeeName: `VIP ${i}`,
+      attendeeEmail: `vip${i}@example.com`,
+      ticketTypeId: "vip",
+      ticketQuantity: 1,
+      qrCode: `VIP-QR-${i}`,
+      checkedIn: false,
+      status: "registered",
+      registeredAt: now - 30 * 3600000, // prev 24h
+    });
+  }
+  for (let i = 1; i <= 6; i++) {
+    base.registrations.push({
+      _id: `registrations_reg_${i}`,
+      eventId: "events_1",
+      userId: "users_alice",
+      attendeeName: `Reg ${i}`,
+      attendeeEmail: `reg${i}@example.com`,
+      ticketTypeId: "reg",
+      ticketQuantity: 1,
+      qrCode: `REG-QR-${i}`,
+      checkedIn: false,
+      status: "registered",
+      registeredAt: now - 2 * 3600000,
+    });
+  }
+  base.registrations.push({
+    _id: "registrations_cancelled",
+    eventId: "events_1",
+    userId: "users_alice",
+    attendeeName: "Cancelled User",
+    attendeeEmail: "cancel@example.com",
+    qrCode: "CANCEL-QR-1",
+    checkedIn: false,
+    status: "cancelled",
+    registeredAt: now - 4 * 3600000,
+  });
+
+  const env = createMemoryConvexEnv(base);
+  const aliceCtx = env.makeCtx({ tokenIdentifier: "https://issuer.test|alice_sub" });
+
+  // First refresh triggers low turnout (<25% checked in after 30m) + tier imbalance (VIP 80% vs Reg 15%)
+  const firstRun = await intelligence.refreshEventIntelligence._handler(aliceCtx, {
+    eventId: "events_1",
+  });
+  assert.ok(firstRun.evaluated);
+
+  // Cancelled ticket scan logged to scanLogs cleanly
+  const cancelRes = await registrations.checkInAttendee._handler(aliceCtx, {
+    qrCode: "CANCEL-QR-1",
+    eventId: "events_1",
+    gateName: "VIP Gate",
+  });
+  assert.equal(cancelRes.success, false);
+  assert.equal(cancelRes.isCancelled, true);
+
+  // Duplicate QR check-in attempts (1 success + 2 duplicate replays -> triggers dup_qr alert)
+  await registrations.checkInAttendee._handler(aliceCtx, {
+    qrCode: "VIP-QR-1",
+    eventId: "events_1",
+    gateName: "VIP Gate",
+  });
+  await registrations.checkInAttendee._handler(aliceCtx, {
+    qrCode: "VIP-QR-1",
+    eventId: "events_1",
+    gateName: "VIP Gate",
+  });
+  const dupRes = await registrations.checkInAttendee._handler(aliceCtx, {
+    qrCode: "VIP-QR-1",
+    eventId: "events_1",
+    gateName: "VIP Gate",
+  });
+  assert.equal(dupRes.alreadyCheckedIn, true);
+
+  // Rapid burst check-ins (>= 12 within 10m -> triggers attendance spike)
+  for (let i = 2; i <= 8; i++) {
+    await registrations.checkInAttendee._handler(aliceCtx, {
+      qrCode: `VIP-QR-${i}`,
+      eventId: "events_1",
+      gateName: "Gate 1",
+    });
+  }
+  for (let i = 1; i <= 6; i++) {
+    await registrations.checkInAttendee._handler(aliceCtx, {
+      qrCode: `REG-QR-${i}`,
+      eventId: "events_1",
+      gateName: "Gate 1",
+    });
+  }
+
+  const snap = await intelligence.getEventIntelligence._handler(aliceCtx, {
+    eventId: "events_1",
+  });
+  assert.ok(snap.alerts.some((a) => a.category === "attendance_anomaly"));
+  assert.ok(snap.alerts.some((a) => a.category === "suspicious_qr"));
+  assert.ok(snap.alerts.some((a) => a.category === "registration_trend"));
+
+  // Alert status transitions: acknowledged -> suppressed cooldown -> resolved -> not found error
+  const target = snap.alerts[0];
+  await intelligence.updateAlertStatus._handler(aliceCtx, {
+    alertId: target._id,
+    status: "acknowledged",
+  });
+  await intelligence.refreshEventIntelligence._handler(aliceCtx, { eventId: "events_1" });
+  const ackedDoc = await env.makeCtx().db.get(target._id);
+  assert.equal(ackedDoc.status, "acknowledged");
+
+  await intelligence.updateAlertStatus._handler(aliceCtx, {
+    alertId: target._id,
+    status: "resolved",
+  });
+  await assert.rejects(
+    intelligence.updateAlertStatus._handler(aliceCtx, {
+      alertId: "eventAlerts_missing",
+      status: "resolved",
+    }),
+    /Alert not found/i
+  );
+
+  // Pre-event surge & low fill threshold (<48h ahead, <30% full, surge >= 2x)
+  const surgeSeed = baseFixture();
+  surgeSeed.users[0].plan = "pro";
+  surgeSeed.events[0].startDate = now + 12 * 3600000;
+  surgeSeed.events[0].endDate = now + 16 * 3600000;
+  surgeSeed.events[0].capacity = 100;
+  for (let i = 1; i <= 11; i++) {
+    surgeSeed.registrations.push({
+      _id: `registrations_surge_${i}`,
+      eventId: "events_1",
+      userId: "users_alice",
+      attendeeName: `Surge ${i}`,
+      attendeeEmail: `surge${i}@example.com`,
+      qrCode: `SURGE-${i}`,
+      checkedIn: false,
+      status: "registered",
+      registeredAt: now - 3600000,
+    });
+  }
+  surgeSeed.registrations.push({
+    _id: "registrations_prev_1",
+    eventId: "events_1",
+    userId: "users_alice",
+    attendeeName: "Prev",
+    attendeeEmail: "prev@example.com",
+    qrCode: "PREV-1",
+    checkedIn: false,
+    status: "registered",
+    registeredAt: now - 30 * 3600000,
+  });
+  const surgeEnv = createMemoryConvexEnv(surgeSeed);
+  const surgeAlice = surgeEnv.makeCtx({ tokenIdentifier: "https://issuer.test|alice_sub" });
+  await intelligence.refreshEventIntelligence._handler(surgeAlice, { eventId: "events_1" });
+  const surgeIntel = await intelligence.getEventIntelligence._handler(surgeAlice, {
+    eventId: "events_1",
+  });
+  assert.ok(surgeIntel.alerts.some((a) => a.title === "Registration Surge Detected"));
+  assert.ok(surgeIntel.alerts.some((a) => a.title === "Low Pre-Event Registration Target"));
+});
+
+// ===========================================================================
+// 13. AI Copilot Grounding, Fallback Answers, and Token/URL Error Branches
+// ===========================================================================
+test("13. AI Copilot fallback covers intelligence intents and enforces token/URL failure paths", async () => {
+  const prevConvexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
+  delete process.env.NEXT_PUBLIC_CONVEX_URL;
+
+  globalThis.__TEST_MOCKS__.clerkAuth = async () => ({
+    userId: `user_copilot_cov_${Date.now()}`,
+    getToken: async () => "tok",
+  });
+  globalThis.__TEST_MOCKS__.getUserPlanServer = async () => "pro";
+
+  // Missing NEXT_PUBLIC_CONVEX_URL with eventId -> 503
+  const missingEnvRes = await aiCopilotPost(
+    new Request("http://localhost/api/ai-copilot", {
+      method: "POST",
+      body: JSON.stringify({ prompt: "Check Gate 2", eventId: "events_1" }),
+    })
+  );
+  assert.equal(missingEnvRes.status, 503);
+
+  // Missing Convex JWT token -> 401
+  process.env.NEXT_PUBLIC_CONVEX_URL = "https://mock-convex.local";
+  globalThis.__TEST_MOCKS__.clerkAuth = async () => ({
+    userId: `user_no_tok_${Date.now()}`,
+    getToken: async () => null,
+  });
+  const noTokRes = await aiCopilotPost(
+    new Request("http://localhost/api/ai-copilot", {
+      method: "POST",
+      body: JSON.stringify({ prompt: "Check Gate 2", eventId: "events_1" }),
+    })
+  );
+  assert.equal(noTokRes.status, 401);
+
+  // ConvexHttpClient query throw -> 403
+  globalThis.__TEST_MOCKS__.clerkAuth = async () => ({
+    userId: `user_fb_${Date.now()}`,
+    getToken: async () => "convex_jwt",
+  });
+  globalThis.__TEST_MOCKS__.convexHttpQuery = async () => {
+    throw new Error("Convex failure");
+  };
+  const errQueryRes = await aiCopilotPost(
+    new Request("http://localhost/api/ai-copilot", {
+      method: "POST",
+      body: JSON.stringify({ prompt: "Check Gate 2", eventId: "events_1" }),
+    })
+  );
+  assert.equal(errQueryRes.status, 403);
+
+  // Force empty AI text to exercise all fallback paths with verified intelligence data
+  globalThis.__TEST_MOCKS__.generateTextWithAI = async () => ({ text: "", provider: "mock" });
+  const now = Date.now();
+  globalThis.__TEST_MOCKS__.convexHttpQuery = async (fnRef) => {
+    const name = getFunctionName(fnRef);
+    if (name === "dashboard:getEventDashboard") {
+      return {
+        event: {
+          title: "Fallback Summit",
+          category: "tech",
+          startDate: now,
+          endDate: now + 3600000,
+          city: "Noida",
+          capacity: 50,
+          ticketType: "paid",
+          ticketPrice: 500,
+        },
+        stats: {
+          totalRegistrations: 20,
+          checkedInCount: 10,
+          pendingCount: 10,
+          totalRevenue: 5000,
+          checkedInRate: 50,
+          capacity: 50,
+          hoursUntilEvent: 12,
+          isEventToday: true,
+          isEventPast: false,
+        },
+      };
+    }
+    return {
+      summary: {
+        recent10mScans: 4,
+        scansPerMinute5m: 0.8,
+        expected10mBaseline: 4,
+        nextHourPredictedArrivals: 10,
+        duplicateScans: 2,
+        failedScans: 3,
+      },
+      gateMetrics: [
+        { gateName: "Gate 2", successCount: 8, scansPerMin: 0.6, trafficSharePct: 80, avgGapSec: 5 },
+        { gateName: "Gate 1", successCount: 2, scansPerMin: 0.2, trafficSharePct: 20, avgGapSec: 12 },
+      ],
+      registrationTrends: {
+        last24h: 12,
+        prev24h: 6,
+        deltaPct: 100,
+        tierBreakdown: [{ name: "VIP", sold: 8, capacity: 10, fillPct: 80 }],
+      },
+      alerts: [
+        {
+          category: "entry_bottleneck",
+          severity: "critical",
+          status: "active",
+          title: "Entry Bottleneck Detected",
+          message: "Gate 2 overloaded",
+          recommendation: "Redirect to Gate 1",
+        },
+        {
+          category: "suspicious_qr",
+          severity: "critical",
+          status: "active",
+          title: "Security Alert",
+          message: "Invalid QR burst",
+          recommendation: "Verify IDs",
+        },
+      ],
+    };
+  };
+
+  const prompts = [
+    "Why is Gate 2 experiencing delays?",
+    "Are there suspicious ticket activities?",
+    "Predict expected attendance next hour",
+    "What is my registration trend?",
+    "How many registered?",
+    "What is my revenue from tickets?",
+    "How many seats remaining?",
+    "What is my check-in conversion rate?",
+    "Write an Instagram post",
+    "Write a WhatsApp invite",
+    "Give me an overall summary",
+  ];
+
+  for (const promptText of prompts) {
+    const res = await aiCopilotPost(
+      new Request("http://localhost/api/ai-copilot", {
+        method: "POST",
+        body: JSON.stringify({ prompt: promptText, eventId: "events_1" }),
+      })
+    );
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.ok(typeof body.answer === "string" && body.answer.length > 20);
+  }
+
+  process.env.NEXT_PUBLIC_CONVEX_URL = prevConvexUrl;
+});
