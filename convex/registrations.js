@@ -57,15 +57,23 @@ export const registerForEvent = mutation({
       throw new Error("Event not found...");
     }
 
-    // Fetch organizer to check plan entitlement limit
+    // Fetch organizer and event tier to enforce server-side attendee capacity
     const organizer = await ctx.db.get(event.organizerId);
     const organizerPlan = organizer?.plan || "free";
-    const maxAttendeeLimit = organizerPlan === "pro" ? 1000 : 50;
+    const TIER_ATTENDEE_LIMITS = {
+      free_launch: 50,
+      starter: 250,
+      professional: 500,
+      business: 1000,
+    };
+    const effectiveTier =
+      organizerPlan === "pro" ? "business" : event.eventTier || "free_launch";
+    const maxAttendeeLimit = TIER_ATTENDEE_LIMITS[effectiveTier] || 50;
 
     // Check if event capacity or plan attendee limit is reached
     if (event.registrationCount >= event.capacity || event.registrationCount >= maxAttendeeLimit) {
       throw new Error(
-        "This event has reached its attendee limit. Upgrade to Pro for up to 1,000 attendees per event."
+        `This event has reached its attendee limit (${Math.min(event.capacity, maxAttendeeLimit)} attendees).`
       );
     }
 

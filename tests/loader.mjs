@@ -80,6 +80,10 @@ export async function load(url, context, nextLoad) {
             this.payments = impl.payments || {
               fetch: async () => ({ status: "captured", amount: 199900, currency: "INR", method: "upi" }),
             };
+            this.orders = impl.orders || {
+              create: async ({ amount, currency }) => ({ id: "order_test", amount: amount || 79900, currency: currency || "INR" }),
+              fetch: async () => ({ id: "order_test", amount: 79900, currency: "INR", status: "paid" }),
+            };
             this.invoices = impl.invoices || {
               fetch: async () => ({ subscription_id: "sub_test" }),
             };

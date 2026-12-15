@@ -216,13 +216,27 @@ export const recordVerifiedPayment = internalMutation({
       v.literal("cancelled")
     ),
     providerPaymentId: v.string(),
-    providerSubscriptionId: v.string(),
+    providerSubscriptionId: v.optional(v.string()),
     providerOrderId: v.optional(v.string()),
     paymentProvider: v.optional(v.string()),
     paymentType: v.optional(v.string()),
     paymentMethod: v.optional(v.string()),
-    plan: v.optional(v.union(v.literal("free"), v.literal("pro"))),
-    billingCycle: v.optional(v.union(v.literal("monthly"), v.literal("yearly"))),
+    plan: v.optional(
+      v.union(
+        v.literal("free"),
+        v.literal("pro"),
+        v.literal("starter"),
+        v.literal("professional"),
+        v.literal("business")
+      )
+    ),
+    billingCycle: v.optional(
+      v.union(
+        v.literal("monthly"),
+        v.literal("yearly"),
+        v.literal("per_event")
+      )
+    ),
     invoiceNumber: v.optional(v.string()),
     receiptUrl: v.optional(v.string()),
     billingPeriodStart: v.optional(v.number()),
@@ -501,5 +515,141 @@ export const insertManualPayment = internalMutation({
       createdAt: now,
       updatedAt: now,
     });
+  },
+});
+
+// -----------------------------------------------------------------
+// 9. Per-Event Pass Queries & Internal Mutations (Starter/Pro/Business)
+// -----------------------------------------------------------------
+export const getAvailableEventPasses = query({
+  args: {},
+  handler: async (ctx) => {
+    const user = await getAuthenticatedUser(ctx);
+    if (!user) return [];
+
+    const passes = await ctx.db
+      .query("eventPasses")
+      .withIndex("by_user_status", (q) =>
+        q.eq("userId", user._id).eq("status", "paid")
+      )
+      .collect();
+
+    return passes
+      .filter((p) => !p.consumedByEventId)
+      .sort((a, b) => (b.paidAt || b.createdAt) - (a.paidAt || a.createdAt));
+  },
+});
+
+export const getEventPassByOrderIdInternal = internalQuery({
+  args: { razorpayOrderId: v.string() },
+  handler: async (ctx, args) => {
+    return await ctx.db
+      .query("eventPasses")
+      .withIndex("by_order_id", (q) =>
+        q.eq("razorpayOrderId", args.razorpayOrderId)
+      )
+      .unique();
+  },
+});
+
+export const saveNewEventPassOrder = internalMutation({
+  args: {
+    userId: v.id("users"),
+    tier: v.union(
+      v.literal("starter"),
+      v.literal("professional"),
+      v.literal("business")
+    ),
+    amount: v.number(),
+    currency: v.string(),
+    razorpayOrderId: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const existing = await ctx.db
+      .query("eventPasses")
+      .withIndex("by_order_id", (q) =>
+        q.eq("razorpayOrderId", args.razorpayOrderId)
+      )
+      .unique();
+
+    const now = Date.now();
+    if (existing) {
+      return existing._id;
+    }
+
+    return await ctx.db.insert("eventPasses", {
+      userId: args.userId,
+      tier: args.tier,
+      amount: args.amount,
+      currency: args.currency,
+      razorpayOrderId: args.razorpayOrderId,
+      status: "created",
+      createdAt: now,
+      updatedAt: now,
+    });
+  },
+});
+
+export const markEventPassPaid = internalMutation({
+  args: {
+    passId: v.id("eventPasses"),
+    razorpayPaymentId: v.string(),
+    paidAt: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const pass = await ctx.db.get(args.passId);
+    if (!pass) {
+      throw new Error("Event pass order not found.");
+    }
+    if (pass.status === "consumed" || pass.consumedByEventId) {
+      throw new Error("Event pass has already been consumed.");
+    }
+    if (pass.status === "refunded") {
+      throw new Error("Refunded event pass cannot be activated.");
+    }
+
+    const now = Date.now();
+    await ctx.db.patch(pass._id, {
+      status: "paid",
+      razorpayPaymentId: args.razorpayPaymentId,
+      paidAt: args.paidAt || now,
+      updatedAt: now,
+    });
+
+    return { passId: pass._id, tier: pass.tier };
+  },
+});
+
+export const revokeEventPassByOrderIdInternal = internalMutation({
+  args: { razorpayOrderId: v.string() },
+  handler: async (ctx, args) => {
+    const pass = await ctx.db
+      .query("eventPasses")
+      .withIndex("by_order_id", (q) =>
+        q.eq("razorpayOrderId", args.razorpayOrderId)
+      )
+      .unique();
+
+    if (!pass) {
+      return { success: false, reason: "not_found" };
+    }
+
+    const now = Date.now();
+    await ctx.db.patch(pass._id, {
+      status: "refunded",
+      updatedAt: now,
+    });
+
+    if (pass.consumedByEventId) {
+      const event = await ctx.db.get(pass.consumedByEventId);
+      if (event && event.eventPassId?.toString() === pass._id.toString()) {
+        await ctx.db.patch(event._id, {
+          eventTier: "free_launch",
+          updatedAt: now,
+        });
+      }
+    }
+
+    return { success: true, passId: pass._id };
   },
 });

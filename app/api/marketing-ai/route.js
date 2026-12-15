@@ -1,10 +1,13 @@
 import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
+import { ConvexHttpClient } from "convex/browser";
 import { z } from "zod";
+import { api } from "@/convex/_generated/api";
 import { generateTextWithAI } from "@/lib/ai-provider";
 import { checkRateLimit, getRateLimitHeaders } from "@/lib/rate-limit";
 import { getCached, setCached, generateHash } from "@/lib/cache";
 import { getUserPlanServer } from "@/lib/user-subscription";
+import { getEffectiveEventTier, tierHasFullMarketingAI } from "@/lib/entitlements";
 
 const MARKETING_FORMATS = {
   instagram_post: "Instagram Post (Engaging, eye-catching text with emojis and hashtags)",
@@ -109,19 +112,46 @@ export async function POST(req) {
 
     const { formatType, eventContext } = parsedBody.data;
 
-    // 1. Server-side subscription plan check from Convex DB
+    // 1. Server-side subscription / event-tier check from Convex DB
     const userPlan = await getUserPlanServer(userId);
     const isPro = userPlan === "pro";
+    let hasFullMarketingAccess = isPro;
 
     if (!isPro && !FREE_ALLOWED_FORMATS.includes(formatType)) {
-      return NextResponse.json(
-        { error: "This marketing format is exclusive to Pro users." },
-        { status: 403 }
-      );
+      const requestedEventId = eventContext?._id || null;
+      if (requestedEventId && process.env.NEXT_PUBLIC_CONVEX_URL) {
+        try {
+          const { getToken } = await auth();
+          const token = await getToken({ template: "convex" });
+          if (token) {
+            const client = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL);
+            client.setAuth(token);
+            const dashboard = await client.query(api.dashboard.getEventDashboard, {
+              eventId: requestedEventId,
+            });
+            if (dashboard?.event) {
+              const effectiveTier = getEffectiveEventTier(dashboard.event, userPlan);
+              hasFullMarketingAccess = tierHasFullMarketingAI(effectiveTier);
+            }
+          }
+        } catch {
+          hasFullMarketingAccess = false;
+        }
+      }
+
+      if (!hasFullMarketingAccess) {
+        return NextResponse.json(
+          {
+            error:
+              "All 10 marketing templates are included in Professional (₹799/event) and Business (₹1,999/event) plans.",
+          },
+          { status: 403 }
+        );
+      }
     }
 
     // 2. Redis Rate Limiting check
-    const rateLimit = await checkRateLimit(userId, isPro, "ai");
+    const rateLimit = await checkRateLimit(userId, hasFullMarketingAccess, "ai");
     if (!rateLimit.allowed) {
       return NextResponse.json(
         {

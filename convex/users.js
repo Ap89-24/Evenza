@@ -199,13 +199,30 @@ export const addTeamMember = mutation({
     }
 
     const currentMembers = user.teamMembers || [];
-    const maxAllowed = user.plan === "pro" ? 3 : 1;
+    const userEvents = await ctx.db
+      .query("events")
+      .withIndex("by_organizer", (q) => q.eq("organizerId", user._id))
+      .collect();
+    const userPasses = await ctx.db
+      .query("eventPasses")
+      .withIndex("by_user", (q) => q.eq("userId", user._id))
+      .collect();
+    const hasBusinessOrganizers =
+      user.plan === "pro" ||
+      (user.freeEventsCreated || 0) < 2 ||
+      userEvents.some(
+        (e) => !e.eventTier || e.eventTier === "free_launch" || e.eventTier === "business"
+      ) ||
+      userPasses.some(
+        (p) => p.tier === "business" && (p.status === "paid" || p.status === "consumed")
+      );
+    const maxAllowed = hasBusinessOrganizers ? 5 : 1;
 
     if (currentMembers.length >= maxAllowed) {
       throw new Error(
-        user.plan === "pro"
-          ? "Pro plan limit reached (maximum 3 team members)."
-          : "Free plan limit reached (maximum 1 team member). Upgrade to Pro for up to 3 team members."
+        hasBusinessOrganizers
+          ? "Business plan limit reached (maximum 5 organizer team members)."
+          : "Starter/Professional limit reached (maximum 1 team member). Purchase a Business pass for multiple organizers."
       );
     }
 

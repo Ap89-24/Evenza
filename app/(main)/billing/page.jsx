@@ -14,10 +14,12 @@ import { format } from "date-fns";
 import { toast } from "sonner";
 import UpgradeModal from "@/components/UpgradeModal";
 import ProFeatureLock from "@/components/ProFeatureLock";
+import { EVENT_PLAN_TIERS, FREE_EVENT_LIMIT } from "@/lib/entitlements";
 
 export default function BillingPage() {
   const { user } = useUser();
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
+  const [upgradeTrigger, setUpgradeTrigger] = useState("header");
   const [newMemberEmail, setNewMemberEmail] = useState("");
   const [newMemberName, setNewMemberName] = useState("");
   const [addingMember, setAddingMember] = useState(false);
@@ -33,6 +35,10 @@ export default function BillingPage() {
   const { data: billingHistory } = useConvexQuery(
     api.payments.mutations.getUserBillingHistory
   );
+  const { data: availablePasses = [] } = useConvexQuery(
+    api.payments.mutations.getAvailableEventPasses
+  );
+  const { data: myEvents = [] } = useConvexQuery(api.events.getEventsByOrg);
   const { mutate: addTeamMember } = useConvexMutation(api.users.addTeamMember);
   const { mutate: removeTeamMember } = useConvexMutation(api.users.removeTeamMember);
   const cancelSubscriptionAction = useAction(api.payments.subscriptions.cancelProSubscription);
@@ -47,7 +53,16 @@ export default function BillingPage() {
 
   const isPro = currentUser?.plan === "pro";
   const teamMembers = currentUser?.teamMembers || [];
-  const teamLimit = isPro ? 3 : 1;
+  const hasBusinessAccess =
+    isPro ||
+    (currentUser?.freeEventsCreated || 0) < FREE_EVENT_LIMIT ||
+    availablePasses.some((p) => p.tier === "business") ||
+    myEvents.some(
+      (e) =>
+        !e.isTeamEvent &&
+        (!e.eventTier || e.eventTier === "free_launch" || e.eventTier === "business")
+    );
+  const teamLimit = hasBusinessAccess ? 5 : 1;
 
   const handleAddMember = async (e) => {
     e.preventDefault();
@@ -106,9 +121,9 @@ export default function BillingPage() {
     <div className="min-h-screen pb-20 px-4">
       <div className="max-w-6xl mx-auto space-y-10">
         <div>
-          <h1 className="text-4xl md:text-5xl font-bold mb-2">Billing & Plan</h1>
+          <h1 className="text-4xl md:text-5xl font-bold mb-2">Billing &amp; Event Plans</h1>
           <p className="text-muted-foreground">
-            Manage your subscription, team members, and Pro settings.
+            Start with {FREE_EVENT_LIMIT} Free Launch events, then pay per event as you scale.
           </p>
         </div>
 
@@ -125,7 +140,7 @@ export default function BillingPage() {
                   }
                 >
                   {isPro && <Crown className="w-4 h-4" />}
-                  {isPro ? "PRO PLAN" : "FREE PLAN"}
+                  {isPro ? "LEGACY PRO PLAN" : "FREE LAUNCH + PER-EVENT PASSES"}
                 </Badge>
                 <span className="text-xs text-muted-foreground">
                   Status:{" "}
@@ -133,23 +148,40 @@ export default function BillingPage() {
                     className={
                       isPro && currentUser?.subscriptionStatus === "active"
                         ? "text-emerald-400"
-                        : "text-zinc-400"
+                        : "text-zinc-300"
                     }
                   >
                     {isPro && currentUser?.subscriptionStatus === "active"
                       ? "Active"
-                      : "Standard"}
+                      : `${availablePasses.length} Unused Paid Pass${availablePasses.length === 1 ? "" : "es"}`}
                   </strong>
                 </span>
               </div>
               <h2 className="text-3xl font-extrabold text-white">
-                {isPro ? "₹1999 / month" : "₹0 / month"}
+                {isPro ? "₹1,999 / month" : "₹0 Base • From ₹299 / event"}
               </h2>
               <p className="text-sm text-gray-400">
                 {isPro
-                  ? "Unlimited events, 1,000 attendees/event, AI Event Copilot & Full Marketing AI enabled."
-                  : "Includes up to 4 events and up to 50 attendees per event."}
+                  ? "Unlimited events, 1,000 attendees/event, AI Event Copilot & Business tools enabled."
+                  : `Every Evenza feature unlocked for your first ${FREE_EVENT_LIMIT} Free Launch events (${Math.min(currentUser?.freeEventsCreated || 0, FREE_EVENT_LIMIT)}/${FREE_EVENT_LIMIT} used). Buy Starter (₹299), Professional (₹799), or Business (₹1,999) per event afterward.`}
               </p>
+
+              {!isPro && availablePasses.length > 0 && (
+                <div className="pt-1 flex flex-wrap gap-2">
+                  {availablePasses.map((pass) => {
+                    const tierMeta = EVENT_PLAN_TIERS[pass.tier];
+                    return (
+                      <Badge
+                        key={pass._id}
+                        variant="outline"
+                        className="border-emerald-500/40 bg-emerald-950/30 text-emerald-300 text-xs"
+                      >
+                        ✓ Ready: {tierMeta?.name || pass.tier} Pass
+                      </Badge>
+                    );
+                  })}
+                </div>
+              )}
 
               {isPro && activeSubscription && (
                 <div className="pt-2 text-xs text-zinc-400 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono">
@@ -164,10 +196,13 @@ export default function BillingPage() {
             <div className="flex flex-col sm:flex-row gap-3 w-full md:w-auto">
               {!isPro ? (
                 <Button
-                  onClick={() => setShowUpgradeModal(true)}
+                  onClick={() => {
+                    setUpgradeTrigger("header");
+                    setShowUpgradeModal(true);
+                  }}
                   className="bg-gradient-to-r from-purple-600 via-pink-600 to-orange-500 hover:from-purple-500 hover:to-orange-400 text-white font-bold py-6 px-8 rounded-xl shadow-lg shadow-purple-500/25 cursor-pointer"
                 >
-                  <Sparkles className="w-5 h-5 mr-2" /> Upgrade to Pro — ₹1999/mo
+                  <Sparkles className="w-5 h-5 mr-2" /> Buy Event Pass — from ₹299
                 </Button>
               ) : (
                 <Button
@@ -192,63 +227,78 @@ export default function BillingPage() {
         {/* Feature Comparison Table */}
         <Card className="border-zinc-800">
           <CardHeader>
-            <CardTitle>Plan Features & Limits</CardTitle>
-            <CardDescription>Comparison of Free vs Pro entitlements</CardDescription>
+            <CardTitle>Evenza Pricing &amp; Plan Entitlements</CardTitle>
+            <CardDescription>
+              Transparent 4-tier pricing: Free Launch, Starter, Professional, and Business.
+            </CardDescription>
           </CardHeader>
           <CardContent className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
+            <table className="w-full text-left text-sm min-w-[640px]">
               <thead>
                 <tr className="border-b border-zinc-800 text-gray-400">
                   <th className="pb-3 font-semibold">Feature</th>
-                  <th className="pb-3 font-semibold">Free (₹0)</th>
-                  <th className="pb-3 font-semibold text-purple-400">Pro (₹1999/mo)</th>
+                  <th className="pb-3 font-semibold">Free Launch (₹0)</th>
+                  <th className="pb-3 font-semibold text-blue-300">Starter (₹299/event)</th>
+                  <th className="pb-3 font-semibold text-purple-400">Professional (₹799/event)</th>
+                  <th className="pb-3 font-semibold text-amber-300">Business (₹1,999/event)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-800/50">
                 <tr>
-                  <td className="py-3 font-medium">Events Limit</td>
-                  <td className="py-3 text-gray-400">Up to 4 Events</td>
-                  <td className="py-3 font-bold text-emerald-400">Unlimited</td>
+                  <td className="py-3 font-medium">Event Allocation</td>
+                  <td className="py-3 text-gray-300">First 2 events</td>
+                  <td className="py-3 text-gray-200">Per-event pass</td>
+                  <td className="py-3 text-gray-200">Per-event pass</td>
+                  <td className="py-3 text-emerald-400 font-semibold">Priority / Per-event</td>
                 </tr>
                 <tr>
                   <td className="py-3 font-medium">Attendees Limit</td>
-                  <td className="py-3 text-gray-400">50 / event</td>
-                  <td className="py-3 font-bold text-emerald-400">1,000 / event</td>
+                  <td className="py-3 text-gray-300">50 / event</td>
+                  <td className="py-3 text-blue-300 font-medium">250 / event</td>
+                  <td className="py-3 text-purple-300 font-medium">500 / event</td>
+                  <td className="py-3 text-emerald-400 font-bold">1,000 / event</td>
                 </tr>
                 <tr>
                   <td className="py-3 font-medium">AI Event Creator</td>
+                  <td className="py-3 text-emerald-400">✓ Core Included</td>
+                  <td className="py-3 text-emerald-400">✓ Core Included</td>
                   <td className="py-3 text-emerald-400">✓ Included</td>
                   <td className="py-3 text-emerald-400">✓ Included</td>
                 </tr>
                 <tr>
-                  <td className="py-3 font-medium">AI Event Copilot</td>
+                  <td className="py-3 font-medium">Event Analytics</td>
+                  <td className="py-3 text-emerald-400 font-semibold">✓ All 6 Insights + Health Score</td>
+                  <td className="py-3 text-gray-300">3 Basic + CSV Export</td>
+                  <td className="py-3 text-purple-300 font-bold">✓ All 6 Insights + Health Score</td>
+                  <td className="py-3 text-amber-300 font-bold">✓ Advanced Reporting</td>
+                </tr>
+                <tr>
+                  <td className="py-3 font-medium">AI Event Copilot &amp; Alerts</td>
+                  <td className="py-3 text-emerald-400 font-semibold">✓ Full Access</td>
                   <td className="py-3 text-gray-500">✕ Locked</td>
-                  <td className="py-3 font-bold text-purple-400">✓ Full Access</td>
+                  <td className="py-3 text-purple-300 font-bold">✓ Copilot + Intelligence</td>
+                  <td className="py-3 text-amber-300 font-bold">✓ Advanced AI Copilot</td>
                 </tr>
                 <tr>
-                  <td className="py-3 font-medium">Marketing AI</td>
-                  <td className="py-3 text-gray-400">Limited (3 templates)</td>
-                  <td className="py-3 font-bold text-purple-400">Full Toolkit (10 templates)</td>
+                  <td className="py-3 font-medium">Marketing AI Templates</td>
+                  <td className="py-3 text-emerald-400 font-semibold">✓ Full Toolkit (10)</td>
+                  <td className="py-3 text-gray-300">3 Templates</td>
+                  <td className="py-3 text-purple-300 font-bold">✓ Full Toolkit (10)</td>
+                  <td className="py-3 text-amber-300 font-bold">✓ Full Toolkit (10)</td>
                 </tr>
                 <tr>
-                  <td className="py-3 font-medium">Custom Branding & Colors</td>
-                  <td className="py-3 text-gray-500">✕ Locked</td>
-                  <td className="py-3 text-emerald-400">✓ Included</td>
+                  <td className="py-3 font-medium">Custom Branding &amp; Certificates</td>
+                  <td className="py-3 text-emerald-400 font-semibold">✓ Full Branding + Certificates</td>
+                  <td className="py-3 text-blue-300">Multi-Ticket Tiers</td>
+                  <td className="py-3 text-emerald-400">✓ Custom Colors + Certificates</td>
+                  <td className="py-3 text-emerald-400">✓ Custom Domain + White-Label</td>
                 </tr>
                 <tr>
-                  <td className="py-3 font-medium">Remove Platform Branding</td>
-                  <td className="py-3 text-gray-500">✕ Required</td>
-                  <td className="py-3 text-emerald-400">✓ Removable</td>
-                </tr>
-                <tr>
-                  <td className="py-3 font-medium">Certificates & Tickets</td>
-                  <td className="py-3 text-gray-400">Single Ticket Type</td>
-                  <td className="py-3 font-bold text-purple-400">Multiple Tiers & Certificates</td>
-                </tr>
-                <tr>
-                  <td className="py-3 font-medium">Team Members</td>
-                  <td className="py-3 text-gray-400">1 Member</td>
-                  <td className="py-3 font-bold text-emerald-400">Up to 3 Members</td>
+                  <td className="py-3 font-medium">Organizers / Team</td>
+                  <td className="py-3 text-emerald-400 font-semibold">✓ Up to 5 Organizers</td>
+                  <td className="py-3 text-gray-400">1 Organizer</td>
+                  <td className="py-3 text-gray-400">1 Organizer</td>
+                  <td className="py-3 text-emerald-400 font-bold">Up to 5 Organizers</td>
                 </tr>
               </tbody>
             </table>
@@ -264,9 +314,9 @@ export default function BillingPage() {
                   <Users className="w-5 h-5 text-purple-400" /> Team Members
                 </CardTitle>
                 <CardDescription>
-                  {isPro
-                    ? "Add up to 3 team members to help organize events."
-                    : "Free plan includes 1 team member. Upgrade to Pro for up to 3."}
+                  {hasBusinessAccess
+                    ? "Add up to 5 organizer team members to co-manage your events."
+                    : "Starter & Professional include 1 team member. Business (₹1,999/event) & Free Launch (first 2 events) unlock up to 5."}
                 </CardDescription>
               </div>
               <Badge variant="outline" className="border-zinc-700">
@@ -402,7 +452,7 @@ export default function BillingPage() {
       <UpgradeModal
         isOpen={showUpgradeModal}
         onClose={() => setShowUpgradeModal(false)}
-        trigger="header"
+        trigger={upgradeTrigger}
       />
     </div>
   );

@@ -15,6 +15,7 @@ import type * as http from "../http.js";
 import type * as intelligence from "../intelligence.js";
 import type * as lib_auth from "../lib/auth.js";
 import type * as payments from "../payments.js";
+import type * as payments_eventOrders from "../payments/eventOrders.js";
 import type * as payments_mutations from "../payments/mutations.js";
 import type * as payments_subscriptions from "../payments/subscriptions.js";
 import type * as payments_verification from "../payments/verification.js";
@@ -38,6 +39,7 @@ declare const fullApi: ApiFromModules<{
   intelligence: typeof intelligence;
   "lib/auth": typeof lib_auth;
   payments: typeof payments;
+  "payments/eventOrders": typeof payments_eventOrders;
   "payments/mutations": typeof payments_mutations;
   "payments/subscriptions": typeof payments_subscriptions;
   "payments/verification": typeof payments_verification;

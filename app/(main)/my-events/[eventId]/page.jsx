@@ -51,6 +51,15 @@ import CertificateModal from "@/components/CertificateModal";
 import AnalyticsReportModal from "@/components/AnalyticsReportModal";
 import ProFeatureLock from "@/components/ProFeatureLock";
 import EventIntelligencePanel from "./_components/EventIntelligencePanel";
+import {
+  EVENT_PLAN_TIERS,
+  getEffectiveEventTier,
+  tierHasAdvancedAnalytics,
+  tierHasAiCopilot,
+  tierHasFullMarketingAI,
+  tierHasCertificates,
+  tierHasAdvancedReporting,
+} from "@/lib/entitlements";
 
 const MARKETING_FORMATS = [
   { id: "instagram_post", label: "Instagram Post", icon: "📸", isFree: true },
@@ -132,6 +141,13 @@ const EventDashboard = () => {
   }
 
   const { event, stats } = DashboardData;
+  const effectiveTier = getEffectiveEventTier(event, currentUser?.plan);
+  const tierConfig = EVENT_PLAN_TIERS[effectiveTier] || EVENT_PLAN_TIERS.free_launch;
+  const hasAdvancedInsights = isPro || tierHasAdvancedAnalytics(effectiveTier);
+  const hasCopilotAccess = isPro || tierHasAiCopilot(effectiveTier);
+  const hasFullMarketing = isPro || tierHasFullMarketingAI(effectiveTier);
+  const hasCertificatesAccess = isPro || tierHasCertificates(effectiveTier);
+  const hasAdvancedReporting = isPro || tierHasAdvancedReporting(effectiveTier);
 
   // Filter registrations
   const filterRegistrations = (registrations || []).filter((reg) => {
@@ -203,7 +219,7 @@ const EventDashboard = () => {
     const promptToUse = customPrompt || copilotQuery;
     if (!promptToUse.trim()) return;
 
-    if (!isPro) {
+    if (!hasCopilotAccess) {
       setUpgradeTrigger("copilot");
       setShowUpgradeModal(true);
       return;
@@ -269,7 +285,7 @@ const EventDashboard = () => {
     const formatToUse = fmt || selectedFormat;
     const formatConfig = MARKETING_FORMATS.find((f) => f.id === formatToUse);
 
-    if (!isPro && !formatConfig?.isFree) {
+    if (!hasFullMarketing && !formatConfig?.isFree) {
       setUpgradeTrigger("marketing");
       setShowUpgradeModal(true);
       return;
@@ -287,8 +303,8 @@ const EventDashboard = () => {
         },
         body: JSON.stringify({
           formatType: formatToUse,
-          isPro,
           eventContext: {
+            _id: event._id,
             title: event.title,
             description: event.description,
             category: event.category,
@@ -316,7 +332,7 @@ const EventDashboard = () => {
   };
 
   const handleCertificateClick = (attendee) => {
-    if (!isPro) {
+    if (!hasCertificatesAccess) {
       setUpgradeTrigger("certificate");
       setShowUpgradeModal(true);
       return;
@@ -359,7 +375,7 @@ const EventDashboard = () => {
 
   const triggerCopilotQuestion = (question) => {
     setMainTab("copilot");
-    if (isPro) {
+    if (hasCopilotAccess) {
       void handleCopilotSubmit(question);
     } else {
       setUpgradeTrigger("copilot");
@@ -420,21 +436,26 @@ const EventDashboard = () => {
             <ArrowLeft className="w-5 h-5" />
             Back to My Events
           </Button>
-          {!isPro && (
-            <Button
-              onClick={() => {
-                setUpgradeTrigger("header");
-                setShowUpgradeModal(true);
-              }}
-              className="bg-gradient-to-r from-purple-600 to-pink-600 text-white gap-2 font-semibold text-xs"
-            >
-              <Crown className="w-4 h-4" /> Upgrade to Pro
-            </Button>
-          )}
+          <div className="flex items-center gap-2">
+            <Badge variant="outline" className="border-purple-500/40 bg-purple-950/30 text-purple-200 text-xs">
+              {isPro ? "Legacy Pro" : `${tierConfig.name} (${tierConfig.price})`}
+            </Badge>
+            {!isPro && effectiveTier !== "business" && (
+              <Button
+                onClick={() => {
+                  setUpgradeTrigger("header");
+                  setShowUpgradeModal(true);
+                }}
+                className="bg-gradient-to-r from-purple-600 to-pink-600 text-white gap-2 font-semibold text-xs"
+              >
+                <Crown className="w-4 h-4" /> Upgrade Event
+              </Button>
+            )}
+          </div>
         </div>
 
-        {/* Proactive Alert Banner (Pro Only) */}
-        {isPro && priorityAlert && (
+        {/* Proactive Alert Banner (Professional / Business / Pro Only) */}
+        {hasAdvancedInsights && priorityAlert && (
           <div
             className={`rounded-xl border p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
               priorityAlert.severity === "critical"
@@ -593,15 +614,15 @@ const EventDashboard = () => {
               </TabsTrigger>
               <TabsTrigger value="intelligence" className="gap-2 text-xs sm:text-sm flex-none shrink-0 px-3 py-1.5">
                 <Activity className="w-4 h-4 text-emerald-400" />
-                Intelligence & Alerts {!isPro && "🔒"}
-                {isPro && activeAlerts.length > 0 && (
+                Intelligence &amp; Alerts {!hasAdvancedInsights && "🔒"}
+                {hasAdvancedInsights && activeAlerts.length > 0 && (
                   <Badge className="ml-1 h-5 px-1.5 text-[10px] bg-red-600 text-white border-0">
                     {activeAlerts.length}
                   </Badge>
                 )}
               </TabsTrigger>
               <TabsTrigger value="copilot" className="gap-2 text-xs sm:text-sm flex-none shrink-0 px-3 py-1.5">
-                <Bot className="w-4 h-4 text-purple-400" /> AI Copilot {!isPro && "🔒"}
+                <Bot className="w-4 h-4 text-purple-400" /> AI Copilot {!hasCopilotAccess && "🔒"}
               </TabsTrigger>
               <TabsTrigger value="marketing" className="gap-2 text-xs sm:text-sm flex-none shrink-0 px-3 py-1.5">
                 <Megaphone className="w-4 h-4 text-pink-400" /> Marketing AI
@@ -661,7 +682,7 @@ const EventDashboard = () => {
                     <AttendeeCard
                       key={reg._id}
                       registration={reg}
-                      isPro={isPro}
+                      isPro={hasCertificatesAccess}
                       onGenerateCertificate={handleCertificateClick}
                     />
                   ))
@@ -676,10 +697,12 @@ const EventDashboard = () => {
 
           {/* TAB 2: AI EVENT COPILOT */}
           <TabsContent value="copilot" className="space-y-6">
-            {!isPro ? (
+            {!hasCopilotAccess ? (
               <ProFeatureLock
                 title="AI Event Copilot"
-                description="Your personal AI co-pilot that answers queries on registration conversion, ticket sales, attendee engagement, and promotion strategies using real event data."
+                description="Your personal AI co-pilot that answers queries on registration conversion, ticket sales, attendee engagement, and promotion strategies using real event data. Included in Professional (₹799/event) & Business (₹1,999/event)."
+                tierLabel="PROFESSIONAL • ₹799"
+                ctaLabel="Upgrade to Professional — ₹799"
                 onUpgrade={() => {
                   setUpgradeTrigger("copilot");
                   setShowUpgradeModal(true);
@@ -789,14 +812,14 @@ const EventDashboard = () => {
                 {/* Format Selector Buttons */}
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
                   {MARKETING_FORMATS.map((fmt) => {
-                    const isLocked = !isPro && !fmt.isFree;
+                    const isLocked = !hasFullMarketing && !fmt.isFree;
                     return (
                       <button
                         key={fmt.id}
                         type="button"
                         onClick={() => {
                           setSelectedFormat(fmt.id);
-                          handleGenerateMarketing(fmt.id);
+                          void handleGenerateMarketing(fmt.id);
                         }}
                         className={`p-3 rounded-xl text-left border transition-all text-xs flex flex-col justify-between h-20 ${
                           selectedFormat === fmt.id
@@ -881,8 +904,8 @@ const EventDashboard = () => {
               </Button>
             </div>
 
-            {/* KPI SUMMARY METRIC CARDS (3 in Free, 4 in Pro) */}
-            <div className={`grid grid-cols-1 sm:grid-cols-2 ${isPro ? "lg:grid-cols-4" : "lg:grid-cols-3"} gap-4`}>
+            {/* KPI SUMMARY METRIC CARDS (3 in Free Launch / Starter, 4 in Professional+) */}
+            <div className={`grid grid-cols-1 sm:grid-cols-2 ${hasAdvancedInsights ? "lg:grid-cols-4" : "lg:grid-cols-3"} gap-4`}>
               
               {/* Card 1: Capacity Utilization */}
               <Card className="border-zinc-800 bg-zinc-900/60 p-4 space-y-2">
@@ -944,8 +967,8 @@ const EventDashboard = () => {
                 </p>
               </Card>
 
-              {/* Card 4: Event Engagement Score (Pro Only) */}
-              {isPro && (
+              {/* Card 4: Event Engagement Score (Professional+ Only) */}
+              {hasAdvancedInsights && (
                 <Card className="border-zinc-800 bg-zinc-900/60 p-4 space-y-2">
                   <div className="flex items-center justify-between text-xs text-gray-400 font-medium">
                     <span>Event Health Rating</span>
@@ -1009,15 +1032,15 @@ const EventDashboard = () => {
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                   <div>
                     <CardTitle className="flex items-center gap-2 text-lg text-white">
-                      <Sparkles className="w-5 h-5 text-purple-400" /> AI Executive Strategic Insights {!isPro && "(Basic)"}
+                      <Sparkles className="w-5 h-5 text-purple-400" /> AI Executive Strategic Insights {!hasAdvancedInsights && "(Basic)"}
                     </CardTitle>
                     <CardDescription className="text-xs text-gray-400 mt-1">
-                      {isPro
+                      {hasAdvancedInsights
                         ? "Actionable operational, revenue, gate, and security guidance backed by live event data."
-                        : "Showing 3 core analytics insights in Free plan. Upgrade to Pro to unlock gate, trend, and security intelligence."}
+                        : "Showing 3 core analytics insights. Upgrade to Professional (₹799/event) to unlock gate, trend, and security intelligence."}
                     </CardDescription>
                   </div>
-                  {isPro && (
+                  {hasCopilotAccess && (
                     <Button
                       type="button"
                       size="sm"
@@ -1036,8 +1059,8 @@ const EventDashboard = () => {
                 </div>
               </CardHeader>
               <CardContent className="space-y-4 text-xs text-gray-300">
-                {/* Priority Next Best Action Bar (Pro Only) */}
-                {isPro && (
+                {/* Priority Next Best Action Bar (Professional+ Only) */}
+                {hasAdvancedInsights && (
                   <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="space-y-0.5">
                       <span className="text-[10px] uppercase tracking-wider font-bold text-emerald-400 block">
@@ -1085,7 +1108,7 @@ const EventDashboard = () => {
                       size="sm"
                       variant="ghost"
                       onClick={() => {
-                        setSelectedFormat(fillPct >= 80 && isPro ? "last_seats" : "whatsapp_message");
+                        setSelectedFormat(fillPct >= 80 && hasFullMarketing ? "last_seats" : "whatsapp_message");
                         setMainTab("marketing");
                       }}
                       className="justify-start px-0 h-7 text-[11px] text-purple-300 hover:text-white hover:bg-transparent"
@@ -1106,7 +1129,7 @@ const EventDashboard = () => {
                       <p className="leading-relaxed opacity-90">
                         <strong>{stats.checkedInCount}</strong> of {stats.totalRegistrations} registered checked in
                         {stats.pendingCount > 0 ? ` (${stats.pendingCount} pending arrival)` : ""}.{" "}
-                        {isPro && intelligenceData && !intelligenceData.locked
+                        {hasAdvancedInsights && intelligenceData && !intelligenceData.locked
                           ? `Recent pace: ${intelSummary.recent10mScans ?? 0} in 10m; est. ~${intelSummary.nextHourPredictedArrivals ?? 0} next hour.`
                           : ""}
                       </p>
@@ -1161,7 +1184,7 @@ const EventDashboard = () => {
                           setMainTab("overview");
                           setAttendeeTab("unpaid");
                         } else {
-                          setSelectedFormat(isPro ? "early_bird" : "instagram_post");
+                          setSelectedFormat(hasFullMarketing ? "early_bird" : "instagram_post");
                           setMainTab("marketing");
                         }
                       }}
@@ -1173,8 +1196,8 @@ const EventDashboard = () => {
                     </Button>
                   </div>
 
-                  {/* Pro-Only Insights 4-6 */}
-                  {isPro && (
+                  {/* Professional+ Insights 4-6 */}
+                  {hasAdvancedInsights && (
                     <>
                       {/* Insight 4: Gate Bottleneck & Staffing Balance */}
                       <div className="p-4 rounded-xl bg-purple-950/30 border border-purple-800/30 flex flex-col justify-between gap-3">
@@ -1295,11 +1318,11 @@ const EventDashboard = () => {
                   )}
                 </div>
 
-                {!isPro && (
+                {!hasAdvancedInsights && (
                   <div className="pt-2 space-y-3">
                     <div className="rounded-xl border border-purple-500/30 bg-zinc-950/70 p-3.5 text-xs text-zinc-300 flex items-center justify-between gap-3">
                       <span>
-                        🔒 <strong>Pro Analytics Locked:</strong> Event Health Rating, Gate Staffing & Bottleneck Telemetry, 24h Booking Velocity, QR Security Audit, and Live Intelligence Alerts are included in Pro.
+                        🔒 <strong>Advanced Analytics Locked:</strong> Event Health Rating, Gate Staffing &amp; Bottleneck Telemetry, 24h Booking Velocity, QR Security Audit, and Live Intelligence Alerts are included in Professional (₹799/event) &amp; Business (₹1,999/event).
                       </span>
                     </div>
                     <Button
@@ -1310,7 +1333,7 @@ const EventDashboard = () => {
                       }}
                       className="w-full bg-gradient-to-r from-purple-600 to-pink-600 text-white font-semibold text-xs h-10"
                     >
-                      <Crown className="w-4 h-4 mr-1.5" /> Unlock All 6 Analytics & Intelligence Alerts with Pro
+                      <Crown className="w-4 h-4 mr-1.5" /> Unlock All 6 Analytics &amp; Intelligence Alerts — ₹799/event
                     </Button>
                   </div>
                 )}
@@ -1319,12 +1342,14 @@ const EventDashboard = () => {
 
           </TabsContent>
 
-          {/* TAB: EVENT INTELLIGENCE & PROACTIVE ALERTS (PRO ONLY) */}
+          {/* TAB: EVENT INTELLIGENCE & PROACTIVE ALERTS (PROFESSIONAL+) */}
           <TabsContent value="intelligence" className="space-y-4">
-            {!isPro ? (
+            {!hasAdvancedInsights ? (
               <ProFeatureLock
                 title="Evenza AI — Event Intelligence & Proactive Alerts"
-                description="Upgrade to Pro to unlock real-time attendance anomaly detection, per-gate entry bottleneck monitoring, 24h registration trends, and suspicious QR security alerts."
+                description="Upgrade this event to Professional (₹799/event) or Business (₹1,999/event) to unlock real-time attendance anomaly detection, per-gate entry bottleneck monitoring, 24h registration trends, and suspicious QR security alerts."
+                tierLabel="PROFESSIONAL • ₹799"
+                ctaLabel="Upgrade to Professional — ₹799"
                 onUpgrade={() => {
                   setUpgradeTrigger("analytics");
                   setShowUpgradeModal(true);
@@ -1334,7 +1359,7 @@ const EventDashboard = () => {
               <EventIntelligencePanel
                 eventId={eventId}
                 intelligence={intelligenceData}
-                isPro={isPro}
+                isPro={hasAdvancedInsights}
                 onAskCopilot={(question) => triggerCopilotQuestion(question)}
                 onOpenScanner={openScannerForGate}
               />
@@ -1360,6 +1385,7 @@ const EventDashboard = () => {
         isOpen={showUpgradeModal}
         onClose={() => setShowUpgradeModal(false)}
         trigger={upgradeTrigger}
+        eventId={event._id}
       />
 
       {/* Certificate Modal */}
@@ -1376,7 +1402,7 @@ const EventDashboard = () => {
         onClose={() => setShowAnalyticsReportModal(false)}
         event={event}
         stats={stats}
-        isPro={isPro}
+        isPro={hasAdvancedReporting || hasAdvancedInsights}
       />
     </div>
   );

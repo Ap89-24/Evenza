@@ -5,11 +5,13 @@ import { Crown, Lock, Sparkles } from "lucide-react";
 import { Card, CardContent } from "./ui/card";
 
 export const ProFeatureLock = ({
-  title = "Pro Feature",
-  description = "Upgrade to Pro to unlock this advanced feature.",
+  title = "Paid Plan Feature",
+  description = "Upgrade this event to unlock advanced features.",
   onUpgrade,
   className = "",
   compact = false,
+  tierLabel = "PRO / ₹799",
+  ctaLabel = "Upgrade Event — from ₹299",
 }) => {
   if (compact) {
     return (
@@ -22,7 +24,7 @@ export const ProFeatureLock = ({
             <div className="flex items-center gap-2">
               <span className="font-semibold text-sm">{title}</span>
               <Badge className="bg-gradient-to-r from-purple-500 to-pink-500 text-white text-[10px] px-1.5 py-0">
-                PRO
+                {tierLabel}
               </Badge>
             </div>
             <p className="text-xs text-muted-foreground">{description}</p>
@@ -50,7 +52,7 @@ export const ProFeatureLock = ({
           <div className="flex items-center justify-center gap-2">
             <h3 className="text-xl font-bold text-white">{title}</h3>
             <Badge className="bg-gradient-to-r from-purple-500 to-pink-500 text-white text-xs px-2 py-0.5">
-              PRO ONLY
+              {tierLabel}
             </Badge>
           </div>
           <p className="text-sm text-muted-foreground leading-relaxed">
@@ -64,7 +66,7 @@ export const ProFeatureLock = ({
             onClick={onUpgrade}
             className="w-full sm:w-auto px-8 bg-gradient-to-r from-purple-600 via-pink-600 to-orange-500 hover:from-purple-500 hover:to-orange-400 text-white font-semibold rounded-xl shadow-lg shadow-purple-500/25 transition-all duration-300 hover:scale-[1.02]"
           >
-            <Sparkles className="w-5 h-5 mr-2" /> Upgrade to Pro — ₹1999/mo
+            <Sparkles className="w-5 h-5 mr-2" /> {ctaLabel}
           </Button>
         </div>
       </CardContent>

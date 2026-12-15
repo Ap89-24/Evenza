@@ -13,7 +13,8 @@ import { useAuth } from '@clerk/nextjs';
 import { toast } from 'sonner';
 
 import UpgradeModal from '@/components/UpgradeModal';
-import { Crown, Sparkles } from 'lucide-react';
+import { FREE_EVENT_LIMIT } from '@/lib/entitlements';
+import { Crown, Sparkles, TicketCheck } from 'lucide-react';
 
 const MY_EVENTS_PAGE_SIZE = 9;
 
@@ -27,12 +28,19 @@ const MyEventPage = () => {
     const { data: events, isLoading } = useConvexQuery(
       api.events.getEventsByOrg
     );
+    const { data: availablePasses = [] } = useConvexQuery(
+      api.payments.mutations.getAvailableEventPasses
+    );
     const { mutate: deleteEvent } = useConvexMutation(api.events.deleteEvent);
 
     const isPro = currentUser?.plan === "pro";
-    const ownedEventsCount = events?.filter((e) => !e.isTeamEvent).length || 0;
-    const freeEventsUsed = Math.max(ownedEventsCount, currentUser?.freeEventsCreated || 0);
-    const isLimitReached = !isPro && freeEventsUsed >= 4;
+    const ownedEvents = events?.filter((e) => !e.isTeamEvent) || [];
+    const ownedFreeLaunchCount = ownedEvents.filter(
+      (e) => !e.eventTier || e.eventTier === "free_launch"
+    ).length;
+    const freeEventsUsed = Math.max(ownedFreeLaunchCount, currentUser?.freeEventsCreated || 0);
+    const hasAvailablePass = availablePasses.length > 0;
+    const isLimitReached = !isPro && !hasAvailablePass && freeEventsUsed >= FREE_EVENT_LIMIT;
 
     const [tabFilter, setTabFilter] = useState("all");
     const [currentPage, setCurrentPage] = useState(1);
@@ -43,7 +51,6 @@ const MyEventPage = () => {
     };
 
     const [now] = useState(() => Date.now());
-    const ownedEvents = events?.filter((e) => !e.isTeamEvent) || [];
     const teamSharedEvents = events?.filter((e) => e.isTeamEvent) || [];
     const upcomingEvents = events?.filter((e) => (e.endDate || e.startDate) >= now) || [];
     const pastEvents = events?.filter((e) => (e.endDate || e.startDate) < now) || [];
@@ -117,8 +124,18 @@ const MyEventPage = () => {
 
           <div className="flex items-center gap-3 w-full sm:w-auto justify-between sm:justify-end">
             {!isPro && (
-              <div className="px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-gray-300">
-                Plan: <span className="font-semibold text-purple-400">Free</span> ({freeEventsUsed}/4 events)
+              <div className="px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-gray-300 flex items-center gap-1.5">
+                <span>
+                  Free Launch:{" "}
+                  <span className="font-semibold text-purple-400">
+                    {Math.min(freeEventsUsed, FREE_EVENT_LIMIT)}/{FREE_EVENT_LIMIT}
+                  </span>
+                </span>
+                {hasAvailablePass && (
+                  <span className="text-emerald-400 font-semibold flex items-center gap-1">
+                    • <TicketCheck className="w-3.5 h-3.5" /> {availablePasses.length} pass{availablePasses.length > 1 ? "es" : ""}
+                  </span>
+                )}
               </div>
             )}
 
@@ -133,17 +150,17 @@ const MyEventPage = () => {
           <div className="p-4 rounded-xl border border-purple-500/30 bg-gradient-to-r from-purple-950/40 via-zinc-900 to-zinc-950 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div className="space-y-1">
               <div className="flex items-center gap-2 font-semibold text-sm text-white">
-                <Crown className="w-4 h-4 text-purple-400" /> Free Plan Limit Reached ({Math.min(freeEventsUsed, 4)}/4 Events Created)
+                <Crown className="w-4 h-4 text-purple-400" /> Free Launch Limit Reached ({Math.min(freeEventsUsed, FREE_EVENT_LIMIT)}/{FREE_EVENT_LIMIT} Free Events)
               </div>
               <p className="text-xs text-gray-400">
-                Upgrade to Pro to create unlimited events, unlock AI Event Copilot, advanced analytics & custom branding!
+                You&apos;ve unlocked all features across your {FREE_EVENT_LIMIT} Free Launch events. Continue launching with Starter (₹299/event), Professional (₹799/event), or Business (₹1,999/event)!
               </p>
             </div>
             <Button
               onClick={() => setShowUpgradeModal(true)}
               className="bg-gradient-to-r from-purple-600 to-pink-600 text-white font-bold text-xs gap-1 shrink-0 w-full sm:w-auto"
             >
-              <Sparkles className="w-3.5 h-3.5" /> Upgrade to Pro — ₹1999/mo
+              <Sparkles className="w-3.5 h-3.5" /> Choose Event Plan — from ₹299
             </Button>
           </div>
         )}

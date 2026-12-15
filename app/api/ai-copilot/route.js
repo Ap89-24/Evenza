@@ -7,6 +7,7 @@ import { generateTextWithAI } from "@/lib/ai-provider";
 import { checkRateLimit, getRateLimitHeaders } from "@/lib/rate-limit";
 import { getCached, setCached, generateHash } from "@/lib/cache";
 import { getUserPlanServer } from "@/lib/user-subscription";
+import { getEffectiveEventTier, tierHasAiCopilot } from "@/lib/entitlements";
 
 const copilotRequestSchema = z.object({
   prompt: z
@@ -187,20 +188,43 @@ export async function POST(req) {
     }
 
     const { prompt, eventId: topLevelEventId, eventContext = {} } = parsedBody.data;
+    const requestedEventId = topLevelEventId || eventContext?._id || null;
 
-    // 1. Server-side Pro entitlement check from Convex DB
+    // 1. Server-side Pro / Professional+ event entitlement check from Convex DB
     const userPlan = await getUserPlanServer(userId);
     const isPro = userPlan === "pro";
 
+    let preVerified = null;
+    let hasCopilotAccess = isPro;
+
     if (!isPro) {
-      return NextResponse.json(
-        { error: "AI Event Copilot is exclusive to Pro users." },
-        { status: 403 }
-      );
+      if (!requestedEventId) {
+        return NextResponse.json(
+          { error: "AI Event Copilot is included in the Professional (₹799/event) and Business (₹1,999/event) plans." },
+          { status: 403 }
+        );
+      }
+
+      preVerified = await fetchVerifiedEventContext(requestedEventId);
+      if (preVerified.error) {
+        return NextResponse.json(
+          { error: preVerified.error },
+          { status: preVerified.status || 403 }
+        );
+      }
+
+      const effectiveTier = getEffectiveEventTier(preVerified.dashboard?.event, userPlan);
+      hasCopilotAccess = tierHasAiCopilot(effectiveTier);
+      if (!hasCopilotAccess) {
+        return NextResponse.json(
+          { error: "AI Event Copilot is included in the Professional (₹799/event) and Business (₹1,999/event) plans." },
+          { status: 403 }
+        );
+      }
     }
 
     // 2. Redis Rate Limiting check
-    const rateLimit = await checkRateLimit(userId, isPro, "ai");
+    const rateLimit = await checkRateLimit(userId, hasCopilotAccess, "ai");
     if (!rateLimit.allowed) {
       return NextResponse.json(
         {
@@ -212,12 +236,11 @@ export async function POST(req) {
     }
 
     // 3. Always resolve analytics from verified Convex DB when eventId is provided
-    const requestedEventId = topLevelEventId || eventContext?._id || null;
     let verifiedContext = eventContext;
     let intelligenceData = null;
 
     if (requestedEventId) {
-      const verified = await fetchVerifiedEventContext(requestedEventId);
+      const verified = preVerified || (await fetchVerifiedEventContext(requestedEventId));
       if (verified.error) {
         return NextResponse.json(
           { error: verified.error },
