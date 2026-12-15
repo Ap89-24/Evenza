@@ -527,6 +527,14 @@ export async function evaluateEventIntelligenceInternal(ctx, eventId) {
 // ---------------------------------------------------------------------------
 
 async function hasProIntelligenceAccess(ctx, event, user) {
+  if (
+    !event?.eventTier ||
+    event?.eventTier === "free_launch" ||
+    event?.eventTier === "professional" ||
+    event?.eventTier === "business"
+  ) {
+    return true;
+  }
   if (user?.plan === "pro") return true;
   if (!event?.organizerId) return false;
   const organizer =

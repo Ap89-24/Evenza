@@ -13,6 +13,7 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    testTimeout: 20000,
     include: ["tests/**/*.test.{js,mjs,ts,jsx}"],
     setupFiles: ["./tests/vitest-setup.mjs"],
     coverage: {

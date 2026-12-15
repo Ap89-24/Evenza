@@ -19,6 +19,7 @@ const uiState = vi.hoisted(() => ({
   followedHosts: [],
   isFollowingHost: false,
   followersCount: 3,
+  availablePasses: [],
   currentUserDoc: null,
   routeParams: { eventId: "events_1", slug: "tech-summit" },
   mutations: {},
@@ -41,6 +42,9 @@ function resolveQuery(fnRef, args) {
   if (name === "registrations:getEventRegistrations") return uiState.registrationsList;
   if (name === "dashboard:getEventDashboard") return uiState.dashboardData;
   if (name === "intelligence:getEventIntelligence") return uiState.intelligenceData;
+  if (name === "payments/mutations:getAvailableEventPasses" || name === "payments:getAvailableEventPasses") {
+    return uiState.availablePasses;
+  }
   return undefined;
 }
 
@@ -88,6 +92,7 @@ vi.mock("convex/react", () => ({
   }),
   useQuery: (fnRef, args) => resolveQuery(fnRef, args),
   useMutation: (fnRef) => getMutationMock(fnRef),
+  useAction: (fnRef) => getMutationMock(fnRef),
 }));
 
 vi.mock("@/hooks/use-convex-query", () => ({
@@ -209,8 +214,18 @@ vi.mock("@/components/BrandSymbol", () => ({
   default: () => <div data-testid="brand-symbol">Evenza</div>,
 }));
 vi.mock("@/components/UpgradeModal", () => ({
-  default: ({ isOpen, trigger }) =>
-    isOpen ? <div data-testid="upgrade-modal">Upgrade:{trigger}</div> : null,
+  default: ({ isOpen, trigger, onClose, onPassPurchased }) =>
+    isOpen ? (
+      <div data-testid="upgrade-modal">
+        Upgrade:{trigger}
+        <button type="button" onClick={() => onPassPurchased?.({ passId: "eventPasses_1" })}>
+          MockPurchasePass
+        </button>
+        <button type="button" onClick={onClose}>
+          MockCloseUpgrade
+        </button>
+      </div>
+    ) : null,
 }));
 vi.mock("@/components/CertificateModal", () => ({
   default: () => null,
@@ -279,10 +294,11 @@ async function clickElement(el) {
 
 async function changeInput(el, value) {
   await act(async () => {
-    const setter = Object.getOwnPropertyDescriptor(
-      window.HTMLInputElement.prototype,
-      "value"
-    ).set;
+    const proto =
+      el.tagName === "TEXTAREA"
+        ? window.HTMLTextAreaElement.prototype
+        : window.HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, "value").set;
     setter.call(el, value);
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -322,6 +338,7 @@ beforeEach(() => {
   ];
   uiState.isFollowingHost = false;
   uiState.followersCount = 12;
+  uiState.availablePasses = [];
   uiState.eventDoc = {
     _id: "events_1",
     title: "Evenza Live Summit",
@@ -556,10 +573,14 @@ describe("UI Components & Security Rendering Tests", () => {
     expect(onOpenScanner).toHaveBeenCalledWith("Gate 2");
   });
 
-  test("EventDashboard enforces Free (3 analytics + locked intelligence) vs Pro (all 6 analytics + live alerts)", async () => {
-    // 1. Free plan organizer
+  test("EventDashboard enforces Starter (3 analytics + locked intelligence) vs Pro/Free Launch (all 6 analytics + live alerts)", async () => {
+    // 1. Starter plan event (after Free Launch trial) locks Copilot & Intelligence
     uiState.userPlan = "free";
-    uiState.currentUserDoc = { _id: "users_me", plan: "free" };
+    uiState.currentUserDoc = { _id: "users_me", plan: "free", freeEventsCreated: 2 };
+    uiState.dashboardData = {
+      ...uiState.dashboardData,
+      event: { ...uiState.dashboardData.event, eventTier: "starter" },
+    };
     uiState.intelligenceData = { locked: true, requiredPlan: "pro" };
 
     await renderComponent(<EventDashboard />);
@@ -571,7 +592,7 @@ describe("UI Components & Security Rendering Tests", () => {
       t.textContent.includes("Intelligence & Alerts")
     );
     await clickElement(intelTab);
-    expect(container.textContent).toContain("PRO ONLY");
+    expect(container.textContent).toContain("PROFESSIONAL • ₹799");
 
     // Open Analytics & Insights -> only 3 basic strategic cards in Free
     const analyticsTab = Array.from(container.querySelectorAll('[role="tab"]')).find((t) =>
@@ -583,7 +604,7 @@ describe("UI Components & Security Rendering Tests", () => {
     expect(container.textContent).toContain("Revenue & Venue Collections");
     expect(container.textContent).not.toContain("Gate Staffing & Throughput");
     expect(container.textContent).not.toContain("Ticket Integrity & QR Security");
-    expect(container.textContent).toContain("Unlock All 6 Analytics & Intelligence Alerts with Pro");
+    expect(container.textContent).toContain("Unlock All 6 Analytics & Intelligence Alerts — ₹799/event");
 
     // Cleanup before Pro check
     act(() => root.unmount());
@@ -1075,9 +1096,13 @@ describe("UI Components & Security Rendering Tests", () => {
       expect.objectContaining({ method: "POST" })
     );
 
-    // Analytics tab -> Test Free strategic upgrade CTA & Next Best Action unpaid path
+    // Analytics tab -> Test Starter upgrade CTA & Next Best Action unpaid path
     uiState.userPlan = "free";
-    uiState.currentUserDoc = { _id: "users_me", plan: "free" };
+    uiState.currentUserDoc = { _id: "users_me", plan: "free", freeEventsCreated: 2 };
+    uiState.dashboardData = {
+      ...uiState.dashboardData,
+      event: { ...uiState.dashboardData.event, eventTier: "starter" },
+    };
     uiState.intelligenceData = { locked: true, requiredPlan: "pro" };
     act(() => root.unmount());
     container.remove();
@@ -1142,19 +1167,34 @@ describe("UI Components & Security Rendering Tests", () => {
     }
   });
 
-  test("CreateEvent covers paid pricing, Free plan Pro locks (color/tiers), and Pro tier management", async () => {
-    // Free plan user clicking custom color & Add Ticket Tier triggers UpgradeModal
+  test("CreateEvent covers paid pricing, Starter color lock, Free Launch full features, and Pro tier management", async () => {
+    // User with Starter pass after 2 Free Launch events sees custom color locked until Professional+
     uiState.userPlan = "free";
     uiState.currentUserDoc = { _id: "users_me", plan: "free", freeEventsCreated: 2 };
+    uiState.availablePasses = [
+      { _id: "eventPasses_1", tier: "starter", amount: 29900, currency: "INR", status: "paid" },
+    ];
     await renderComponent(<CreateEvent />);
+    expect(container.textContent).toContain("Starter Pass");
+    expect(container.textContent).toContain("Max 250 attendees");
 
-    const customColorLockBtn = container.querySelector('button[title="Upgrade to Pro for custom colors"]');
+    const customColorLockBtn = container.querySelector('button[title="Unlock custom colors with Professional (₹799/event)"]');
     if (customColorLockBtn) {
       await clickElement(customColorLockBtn);
       expect(container.textContent).toContain("Upgrade:color");
     }
 
+    // Free Launch user (0/2 created) has custom colors and multiple ticket tiers unlocked
+    uiState.availablePasses = [];
+    uiState.currentUserDoc = { _id: "users_me", plan: "free", freeEventsCreated: 0 };
+    act(() => root.unmount());
+    container.remove();
+    await renderComponent(<CreateEvent />);
+    expect(container.textContent).toContain("Free Launch: 0/2");
+    expect(container.querySelector('button[title="Unlock custom colors with Professional (₹799/event)"]')).toBeNull();
+
     // Pro user toggling Paid tickets + adding & removing ticket tiers
+    uiState.availablePasses = [];
     uiState.userPlan = "pro";
     uiState.currentUserDoc = { _id: "users_me", plan: "pro", freeEventsCreated: 0 };
     act(() => root.unmount());

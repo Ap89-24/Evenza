@@ -34,6 +34,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { CATEGORIES } from "@/lib/data";
+import {
+  EVENT_PLAN_TIERS,
+  FREE_EVENT_LIMIT,
+  getTierAttendeeLimit,
+  tierHasCustomBranding,
+  tierHasMultipleTicketTypes,
+} from "@/lib/entitlements";
 import { toast } from "sonner";
 import { Textarea } from "@/components/ui/textarea";
 import { AiEventGenerator } from "./_components/AiEventGenerator";
@@ -75,13 +82,35 @@ const CreateEvent = () => {
   const logoInputRef = useRef(null);
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
   const [upgradeReason, setUpgradeReason] = useState("limit"); //limit or color......
+  const [selectedPassId, setSelectedPassId] = useState("");
 
-  //check if user has a pro plan or not....
-  const { has, userId } = useAuth();
+  // Check if user has legacy Pro plan or available per-event paid passes
+  const { has } = useAuth();
   const { data: currentUser } = useConvexQuery(
     api.users.getCurrentUser
   );
+  const { data: availablePasses = [] } = useConvexQuery(
+    api.payments.mutations.getAvailableEventPasses
+  );
   const hasPro = currentUser?.plan === "pro" || has?.({ plan: "pro" });
+  const freeEventsCreated = currentUser?.freeEventsCreated || 0;
+  const freeLimitReached = !hasPro && freeEventsCreated >= FREE_EVENT_LIMIT;
+
+  const selectedPass = useMemo(() => {
+    if (hasPro || availablePasses.length === 0) return null;
+    if (selectedPassId) {
+      return availablePasses.find((p) => String(p._id) === String(selectedPassId)) || null;
+    }
+    if (freeLimitReached) {
+      return availablePasses[0];
+    }
+    return null;
+  }, [hasPro, availablePasses, selectedPassId, freeLimitReached]);
+
+  const activeTier = hasPro ? "business" : selectedPass?.tier || "free_launch";
+  const maxCapacity = hasPro ? 1000 : getTierAttendeeLimit(activeTier);
+  const hasColorAccess = hasPro || tierHasCustomBranding(activeTier);
+  const hasMultiTicketAccess = hasPro || tierHasMultipleTicketTypes(activeTier);
 
   const [ticketTiers, setTicketTiers] = useState([
     { id: "regular", name: "Regular", price: 0, capacity: 50 },
@@ -94,7 +123,7 @@ const CreateEvent = () => {
   const getStorageUrl = useMutation(api.events.getStorageUrl);
 
   const handleAddTicketTier = () => {
-    if (!hasPro) {
+    if (!hasMultiTicketAccess) {
       setUpgradeReason("tickets");
       setShowUpgradeModal(true);
       return;
@@ -196,11 +225,11 @@ const CreateEvent = () => {
     return City.getCitiesOfState("IN", st.isoCode);
   }, [selectedState, IndianStates]);
 
-  //Color presets = show all for pro users and default for free ones....
+  //Color presets = show all for Professional/Business/Pro users and default for Free Launch/Starter....
   const colorPresets = [
     "#1e3a8a",
 
-    ...(hasPro
+    ...(hasColorAccess
       ? [
           "#4c1d95",
           "#065f46",
@@ -229,7 +258,7 @@ const CreateEvent = () => {
   ];
 
   const handleColorClick = (color) => {
-    if (color !== "1e3a8a" && !hasPro) {
+    if (color !== "#1e3a8a" && !hasColorAccess) {
       setUpgradeReason("color");
       setShowUpgradeModal(true);
       return;
@@ -261,27 +290,28 @@ const CreateEvent = () => {
         return;
       }
 
-      //check event limit for free users (up to 4 free events)
-      if (!hasPro && (currentUser?.freeEventsCreated || 0) >= 4) {
+      // Check event allocation limit for Free Launch users (first 2 free events unless using a paid pass)
+      if (!hasPro && !selectedPass && freeLimitReached) {
         setUpgradeReason("limit");
         setShowUpgradeModal(true);
         return;
       }
 
-      // Check capacity limit for free users (50 max)
-      if (!hasPro && data.capacity > 50) {
+      // Check capacity limit for selected tier
+      if (data.capacity > maxCapacity) {
         setUpgradeReason("attendee");
         setShowUpgradeModal(true);
-        toast.error("Free plan supports up to 50 attendees per event. Upgrade to Pro for up to 1,000 attendees!");
+        toast.error(
+          `${EVENT_PLAN_TIERS[activeTier]?.name || "Free Launch"} supports up to ${maxCapacity} attendees per event.`
+        );
         return;
       }
 
-      if(data.themeColor !== "#1e3a8a" && !hasPro){
+      if (data.themeColor !== "#1e3a8a" && !hasColorAccess) {
         setUpgradeReason("color");
         setShowUpgradeModal(true);
         return;
       }
-
 
       await createEvent({
         title: data.title,
@@ -300,13 +330,15 @@ const CreateEvent = () => {
         state: data.state || undefined,
         country: "India",
 
-        capacity: !hasPro ? Math.min(data.capacity, 50) : Math.min(data.capacity, 1000),
+        capacity: Math.min(data.capacity, maxCapacity),
         ticketType: data.ticketType,
         ticketPrice: data.ticketPrice || undefined,
-        tickets: hasPro && ticketTiers.length > 1 ? ticketTiers : undefined,
+        tickets: hasMultiTicketAccess && ticketTiers.length > 1 ? ticketTiers : undefined,
         coverImage: data.coverImage || undefined,
         companyLogo: data.companyLogo || undefined,
-        themeColor: !hasPro ? "#1e3a8a" : data.themeColor,
+        themeColor: hasColorAccess ? data.themeColor : "#1e3a8a",
+        eventTier: hasPro ? undefined : activeTier,
+        eventPassId: selectedPass?._id || undefined,
       });
 
       toast.success("Your event is live! 🎉");
@@ -336,7 +368,7 @@ const CreateEvent = () => {
 
     if (generatedData.suggestedCapacity) {
       const rawCap = Number(generatedData.suggestedCapacity) || 50;
-      const safeCap = Math.max(1, Math.min(rawCap, hasPro ? 1000 : 50));
+      const safeCap = Math.max(1, Math.min(rawCap, maxCapacity));
       setValue("capacity", safeCap, { shouldValidate: true, shouldDirty: true });
     }
 
@@ -441,9 +473,30 @@ const CreateEvent = () => {
         <div>
           <h1 className="text-5xl font-bold">Create Event</h1>
           {!hasPro && (
-            <p className="text-sm text-muted-foreground mt-2">
-              Free: {currentUser?.freeEventsCreated || 0}/4 events created
-            </p>
+            <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <span>
+                Free Launch: {Math.min(freeEventsCreated, FREE_EVENT_LIMIT)}/{FREE_EVENT_LIMIT} events used
+              </span>
+              {availablePasses.length > 0 && (
+                <Badge variant="outline" className="border-emerald-400/50 text-emerald-300 text-[11px]">
+                  {availablePasses.length} Paid Pass{availablePasses.length > 1 ? "es" : ""} Ready
+                </Badge>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setUpgradeReason("limit");
+                  setShowUpgradeModal(true);
+                }}
+                className="h-6 px-2.5 text-[11px] border-purple-400/40 bg-purple-950/30 text-purple-200 hover:bg-purple-900/50"
+              >
+                {selectedPass
+                  ? `Active Pass: ${EVENT_PLAN_TIERS[selectedPass.tier]?.name}`
+                  : "Buy Event Pass (₹299+)"}
+              </Button>
+            </div>
           )}
         </div>
 
@@ -544,13 +597,69 @@ const CreateEvent = () => {
             </div>
           </div>
 
+          {!hasPro && (
+            <div className="rounded-xl border border-white/15 bg-black/20 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <Label className="text-xs font-semibold uppercase tracking-wider text-purple-200">
+                  Event Plan Selection
+                </Label>
+                <span className="text-[11px] text-emerald-300 font-medium">
+                  Max {maxCapacity} attendees
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {!freeLimitReached && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPassId("")}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs border transition-colors ${
+                      !selectedPass
+                        ? "border-purple-400 bg-purple-600/30 text-white font-semibold"
+                        : "border-white/15 bg-black/25 text-gray-300 hover:border-white/40"
+                    }`}
+                  >
+                    Free Launch (₹0)
+                  </button>
+                )}
+                {availablePasses.map((pass) => {
+                  const isActive = String(selectedPass?._id) === String(pass._id);
+                  const tierLabel = EVENT_PLAN_TIERS[pass.tier]?.name || pass.tier;
+                  return (
+                    <button
+                      key={pass._id}
+                      type="button"
+                      onClick={() => setSelectedPassId(String(pass._id))}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs border transition-colors ${
+                        isActive
+                          ? "border-emerald-400 bg-emerald-600/30 text-white font-semibold"
+                          : "border-white/15 bg-black/25 text-gray-300 hover:border-white/40"
+                      }`}
+                    >
+                      {tierLabel} Pass
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUpgradeReason("limit");
+                    setShowUpgradeModal(true);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg text-xs border border-dashed border-purple-300/50 text-purple-200 hover:bg-purple-950/40"
+                >
+                  + Buy Pass (₹299+)
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <Label className="text-sm">Theme Color</Label>
-              {!hasPro && (
+              {!hasColorAccess && (
                 <Badge variant="secondary" className="text-xs gap-1">
                   <Crown className="w-4 h-5" />
-                  Pro ✨
+                  Professional ✨
                 </Badge>
               )}
             </div>
@@ -560,21 +669,21 @@ const CreateEvent = () => {
                 <button
                   key={color}
                   type="button"
-                  className={`w-10 h-10 rounded-full border-2 transition-all ${!hasPro && color !== "1e3a8a" ? "opacity-40 cursor-not-allowed" : "hover:scale-110"}`}
+                  className={`w-10 h-10 rounded-full border-2 transition-all ${!hasColorAccess && color !== "#1e3a8a" ? "opacity-40 cursor-not-allowed" : "hover:scale-110"}`}
                   style={{
                     background: color,
                     borderColor: themeColor === color ? "white" : "transparent",
                   }}
                   onClick={() => handleColorClick(color)}
                   title={
-                    !hasPro && color !== "1e3a8a"
-                      ? "Upgrade to Pro for custom colors"
+                    !hasColorAccess && color !== "#1e3a8a"
+                      ? "Unlock custom colors with Professional (₹799/event)"
                       : ""
                   }
                 />
               ))}
 
-              {!hasPro && (
+              {!hasColorAccess && (
                 <button
                   type="button"
                   onClick={() => {
@@ -582,15 +691,15 @@ const CreateEvent = () => {
                     setShowUpgradeModal(true);
                   }}
                   className="w-10 h-10 rounded-full border-2 border-dashed border-purple-300 flex items-center justify-center hover:border-purple-500 transition-all"
-                  title="Unlock more Colors with Pro"
+                  title="Unlock custom colors with Professional (₹799/event)"
                 >
                   <Sparkle className="w-5 h-5 text-purple-500" />
                 </button>
               )}
             </div>
-            {!hasPro && (
+            {!hasColorAccess && (
               <p className="text-xs text-muted-foreground">
-                Upgrade to pro to unlock custom theme colors
+                Upgrade to Professional (₹799/event) to unlock custom theme colors
               </p>
             )}
           </div>
@@ -878,6 +987,11 @@ const CreateEvent = () => {
         isOpen={showUpgradeModal}
         onClose={() => setShowUpgradeModal(false)}
         trigger={upgradeReason}
+        onPassPurchased={(res) => {
+          if (res?.passId) {
+            setSelectedPassId(String(res.passId));
+          }
+        }}
       />
     </div>
   );

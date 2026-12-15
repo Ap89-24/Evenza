@@ -70,6 +70,7 @@ export const processWebhookEvent = internalAction({
       // 4. Extract Razorpay Entities
       const subEntity = event?.payload?.subscription?.entity;
       const paymentEntity = event?.payload?.payment?.entity;
+      const orderEntity = event?.payload?.order?.entity;
       const invoiceEntity = event?.payload?.invoice?.entity;
       const refundEntity = event?.payload?.refund?.entity;
 
@@ -182,7 +183,52 @@ export const processWebhookEvent = internalAction({
         }
 
         case "payment.captured": {
-          if (!razorpaySubId || !paymentEntity?.id) {
+          if (!paymentEntity?.id) {
+            outcomeStatus = "ignored_missing_payment";
+            break;
+          }
+
+          if (!razorpaySubId && paymentEntity?.order_id) {
+            const eventPass = await ctx.runQuery(
+              internal.payments.mutations.getEventPassByOrderIdInternal,
+              { razorpayOrderId: paymentEntity.order_id }
+            );
+            if (!eventPass) {
+              outcomeStatus = "ignored_unknown_order";
+              break;
+            }
+            if (
+              paymentEntity.currency === "INR" &&
+              Number(paymentEntity.amount) === Number(eventPass.amount)
+            ) {
+              if (eventPass.status === "created") {
+                await ctx.runMutation(internal.payments.mutations.markEventPassPaid, {
+                  passId: eventPass._id,
+                  razorpayPaymentId: paymentEntity.id,
+                  paidAt: paymentEntity.created_at ? paymentEntity.created_at * 1000 : undefined,
+                });
+              }
+              await ctx.runMutation(internal.payments.mutations.recordVerifiedPayment, {
+                userId: eventPass.userId,
+                amount: Number(paymentEntity.amount) / 100,
+                currency: paymentEntity.currency,
+                status: "succeeded",
+                providerPaymentId: paymentEntity.id,
+                providerOrderId: paymentEntity.order_id,
+                paymentProvider: "razorpay",
+                paymentType: "event_pass",
+                plan: eventPass.tier,
+                billingCycle: "per_event",
+                paymentMethod: paymentEntity.method || "card",
+                invoiceNumber: paymentEntity.invoice_id || undefined,
+                receiptUrl: paymentEntity.receipt || undefined,
+                paidAt: paymentEntity.created_at ? paymentEntity.created_at * 1000 : undefined,
+              });
+            }
+            break;
+          }
+
+          if (!razorpaySubId) {
             outcomeStatus = "ignored_non_subscription";
             break;
           }
@@ -211,6 +257,52 @@ export const processWebhookEvent = internalAction({
               paymentMethod: paymentEntity.method || "card",
               invoiceNumber: paymentEntity.invoice_id || undefined,
               receiptUrl: paymentEntity.receipt || undefined,
+              paidAt: paymentEntity.created_at ? paymentEntity.created_at * 1000 : undefined,
+            });
+          }
+          break;
+        }
+
+        case "order.paid": {
+          const orderId = orderEntity?.id || paymentEntity?.order_id;
+          if (!orderId) {
+            outcomeStatus = "ignored_missing_order";
+            break;
+          }
+          const eventPass = await ctx.runQuery(
+            internal.payments.mutations.getEventPassByOrderIdInternal,
+            { razorpayOrderId: orderId }
+          );
+          if (!eventPass) {
+            outcomeStatus = "ignored_unknown_order";
+            break;
+          }
+          const verifiedAmount = Number(orderEntity?.amount_paid ?? orderEntity?.amount ?? paymentEntity?.amount ?? 0);
+          const verifiedCurrency = orderEntity?.currency || paymentEntity?.currency || "INR";
+          if (
+            verifiedCurrency === "INR" &&
+            verifiedAmount === Number(eventPass.amount) &&
+            paymentEntity?.id
+          ) {
+            if (eventPass.status === "created") {
+              await ctx.runMutation(internal.payments.mutations.markEventPassPaid, {
+                passId: eventPass._id,
+                razorpayPaymentId: paymentEntity.id,
+                paidAt: paymentEntity.created_at ? paymentEntity.created_at * 1000 : undefined,
+              });
+            }
+            await ctx.runMutation(internal.payments.mutations.recordVerifiedPayment, {
+              userId: eventPass.userId,
+              amount: Number(eventPass.amount) / 100,
+              currency: verifiedCurrency,
+              status: "succeeded",
+              providerPaymentId: paymentEntity.id,
+              providerOrderId: orderId,
+              paymentProvider: "razorpay",
+              paymentType: "event_pass",
+              plan: eventPass.tier,
+              billingCycle: "per_event",
+              paymentMethod: paymentEntity.method || "card",
               paidAt: paymentEntity.created_at ? paymentEntity.created_at * 1000 : undefined,
             });
           }
@@ -289,9 +381,12 @@ export const processWebhookEvent = internalAction({
             currency: existingPayment.currency,
             status: "refunded",
             providerPaymentId: existingPayment.providerPaymentId,
-            providerSubscriptionId: existingPayment.providerSubscriptionId || razorpaySubId || "",
+            providerSubscriptionId: existingPayment.providerSubscriptionId || razorpaySubId || undefined,
+            providerOrderId: existingPayment.providerOrderId || undefined,
             paymentProvider: "razorpay",
-            paymentType: "subscription_monthly",
+            paymentType: existingPayment.paymentType || "subscription_monthly",
+            plan: existingPayment.plan,
+            billingCycle: existingPayment.billingCycle,
             paymentMethod: existingPayment.paymentMethod,
             refundedAt: refundTimestamp,
           });
@@ -307,6 +402,11 @@ export const processWebhookEvent = internalAction({
               status: "cancelled",
               cancelAtCycleEnd: false,
               endedAt: refundTimestamp,
+            });
+          }
+          if (isFullRefund && existingPayment.providerOrderId) {
+            await ctx.runMutation(internal.payments.mutations.revokeEventPassByOrderIdInternal, {
+              razorpayOrderId: existingPayment.providerOrderId,
             });
           }
           break;

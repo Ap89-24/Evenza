@@ -73,6 +73,15 @@ export const createEvent = mutation({
       })
     ),
     customDomain: v.optional(v.string()),
+    eventTier: v.optional(
+      v.union(
+        v.literal("free_launch"),
+        v.literal("starter"),
+        v.literal("professional"),
+        v.literal("business")
+      )
+    ),
+    eventPassId: v.optional(v.id("eventPasses")),
   },
 
   handler: async (ctx, args) => {
@@ -136,46 +145,96 @@ export const createEvent = mutation({
       }
     }
 
-    const isPro = user.plan === "pro";
-    const FREE_EVENT_LIMIT = 4;
+    const isLegacyPro = user.plan === "pro";
+    const FREE_EVENT_LIMIT = 2;
+    const TIER_ATTENDEE_LIMITS = {
+      free_launch: 50,
+      starter: 250,
+      professional: 500,
+      business: 1000,
+    };
 
-    // SERVER-SIDE CHECK: Event creation limit for Free users (4 events limit)
-    if (!isPro) {
+    let verifiedPass = null;
+    let resolvedTier = "free_launch";
+
+    if (args.eventPassId) {
+      const pass = await ctx.db.get(args.eventPassId);
+      if (!pass || pass.userId.toString() !== user._id.toString()) {
+        throw new Error("Unauthorized: Event pass does not belong to your account.");
+      }
+      if (pass.status !== "paid" || pass.consumedByEventId) {
+        throw new Error("This event pass has already been consumed or is unpaid.");
+      }
+      if (args.eventTier && args.eventTier !== pass.tier) {
+        throw new Error("Requested tier does not match the purchased event pass tier.");
+      }
+      verifiedPass = pass;
+      resolvedTier = pass.tier;
+    } else if (isLegacyPro) {
+      resolvedTier = "business";
+    } else {
+      if (args.eventTier && args.eventTier !== "free_launch") {
+        throw new Error(
+          "A verified event pass is required for Starter, Professional, or Business plans."
+        );
+      }
+
       const userEvents = await ctx.db
         .query("events")
         .withIndex("by_organizer", (q) => q.eq("organizerId", user._id))
         .collect();
 
+      const freeLaunchEvents = userEvents.filter(
+        (e) => !e.eventTier || e.eventTier === "free_launch"
+      );
+
       if (
-        userEvents.length >= FREE_EVENT_LIMIT ||
+        freeLaunchEvents.length >= FREE_EVENT_LIMIT ||
         (user.freeEventsCreated || 0) >= FREE_EVENT_LIMIT
       ) {
         throw new Error(
-          "You've reached your Free plan limit. Free includes 4 events. Upgrade to Pro to create unlimited events."
+          "Free Launch allows your first 2 events. Purchase Starter (₹299/event), Professional (₹799/event), or Business (₹1,999/event) to create more events."
         );
       }
+      resolvedTier = "free_launch";
+    }
 
-      // Enforce 50 attendee limit for Free organizers
-      if (args.capacity > 50) {
-        throw new Error(
-          "Free plan supports up to 50 attendees per event. Upgrade to Pro for up to 1,000 attendees."
-        );
-      }
+    const maxAttendeeLimit = TIER_ATTENDEE_LIMITS[resolvedTier] || 50;
+    const allowsMultipleTickets =
+      resolvedTier === "free_launch" ||
+      resolvedTier === "starter" ||
+      resolvedTier === "professional" ||
+      resolvedTier === "business";
+    const allowsCustomBranding =
+      resolvedTier === "free_launch" ||
+      resolvedTier === "professional" ||
+      resolvedTier === "business";
+    const allowsCustomDomain =
+      resolvedTier === "free_launch" || resolvedTier === "business";
 
-      // Enforce single ticket type for Free organizers
-      if (args.tickets && args.tickets.length > 1) {
-        throw new Error(
-          "Multiple ticket types are available with Pro. Upgrade to Pro to create custom ticket tiers."
-        );
-      }
+    if (args.capacity > maxAttendeeLimit) {
+      throw new Error(
+        `Your selected plan supports up to ${maxAttendeeLimit} attendees per event.`
+      );
+    }
 
-      // Enforce default theme color and platform branding for Free organizers
-      const defaultColor = "#1e3a8a";
-      if (args.themeColor && args.themeColor !== defaultColor) {
-        throw new Error(
-          "Custom theme colors are available with Pro. Upgrade to Pro to customize event branding."
-        );
-      }
+    if (!allowsMultipleTickets && args.tickets && args.tickets.length > 1) {
+      throw new Error(
+        "Multiple ticket types require Starter, Professional, or Business plan."
+      );
+    }
+
+    const defaultColor = "#1e3a8a";
+    if (!allowsCustomBranding && args.themeColor && args.themeColor !== defaultColor) {
+      throw new Error(
+        "Custom theme colors are available with Professional and Business plans."
+      );
+    }
+
+    if (!allowsCustomDomain && args.customDomain && args.customDomain.trim()) {
+      throw new Error(
+        "Custom domain configuration is exclusive to the Business plan."
+      );
     }
 
     if (args.tickets) {
@@ -205,15 +264,17 @@ export const createEvent = mutation({
       city: args.city.trim(),
       state: args.state?.trim() || undefined,
       country: args.country.trim(),
-      capacity: !isPro ? Math.min(args.capacity, 50) : Math.min(args.capacity, 1000),
+      capacity: Math.min(args.capacity, maxAttendeeLimit),
       ticketType: args.ticketType,
       ticketPrice: args.ticketPrice,
       tickets: args.tickets,
       coverImage: args.coverImage?.trim() || undefined,
       companyLogo: args.companyLogo?.trim() || undefined,
-      themeColor: !isPro ? "#1e3a8a" : args.themeColor || "#1e3a8a",
-      customBranding: !isPro ? undefined : args.customBranding,
-      customDomain: !isPro ? undefined : args.customDomain?.trim().toLowerCase() || undefined,
+      themeColor: !allowsCustomBranding ? "#1e3a8a" : args.themeColor || "#1e3a8a",
+      customBranding: !allowsCustomBranding ? undefined : args.customBranding,
+      customDomain: !allowsCustomDomain ? undefined : args.customDomain?.trim().toLowerCase() || undefined,
+      eventTier: resolvedTier,
+      eventPassId: verifiedPass ? verifiedPass._id : undefined,
       slug: `${slug || "event"}-${Date.now()}`,
       organizerId: user._id,
       organizerName: user.name,
@@ -222,13 +283,63 @@ export const createEvent = mutation({
       updatedAt: Date.now(),
     });
 
-    if (!isPro) {
+    const now = Date.now();
+    if (verifiedPass) {
+      await ctx.db.patch(verifiedPass._id, {
+        status: "consumed",
+        consumedByEventId: eventId,
+        consumedAt: now,
+        updatedAt: now,
+      });
+    } else if (resolvedTier === "free_launch") {
       await ctx.db.patch(user._id, {
         freeEventsCreated: (user.freeEventsCreated || 0) + 1,
       });
     }
 
     return eventId;
+  },
+});
+
+// Upgrade an existing event with a verified paid per-event pass
+export const upgradeEventWithPass = mutation({
+  args: {
+    eventId: v.id("events"),
+    eventPassId: v.id("eventPasses"),
+  },
+  handler: async (ctx, args) => {
+    const { user } = await requireAuthenticatedUser(ctx);
+    const { event } = await requireEventAccess(ctx, args.eventId, user, {
+      ownerOnly: true,
+    });
+
+    const pass = await ctx.db.get(args.eventPassId);
+    if (!pass || pass.userId.toString() !== user._id.toString()) {
+      throw new Error("Unauthorized: Event pass does not belong to your account.");
+    }
+    if (pass.status !== "paid" || pass.consumedByEventId) {
+      throw new Error("This event pass has already been consumed or is not paid.");
+    }
+
+    const now = Date.now();
+    await ctx.db.patch(pass._id, {
+      status: "consumed",
+      consumedByEventId: event._id,
+      consumedAt: now,
+      updatedAt: now,
+    });
+
+    await ctx.db.patch(event._id, {
+      eventTier: pass.tier,
+      eventPassId: pass._id,
+      updatedAt: now,
+    });
+
+    return {
+      success: true,
+      eventId: event._id,
+      eventTier: pass.tier,
+    };
   },
 });
 
@@ -297,7 +408,7 @@ export const deleteEvent = mutation({
   },
   handler: async (ctx, args) => {
     const { user } = await requireAuthenticatedUser(ctx);
-    await requireEventAccess(ctx, args.eventId, user, { ownerOnly: true });
+    const { event } = await requireEventAccess(ctx, args.eventId, user, { ownerOnly: true });
 
     const registrations = await ctx.db
       .query("registrations")
@@ -310,12 +421,8 @@ export const deleteEvent = mutation({
 
     await ctx.db.delete(args.eventId);
 
-    if ((user.freeEventsCreated || 0) > 0) {
-      await ctx.db.patch(user._id, {
-        freeEventsCreated: user.freeEventsCreated - 1,
-      });
-    }
-
+    // Note: Do not decrement `freeEventsCreated` on delete so Free Launch
+    // full-feature access remains strictly capped to an account's first 2 events.
     return { success: true };
   },
 });

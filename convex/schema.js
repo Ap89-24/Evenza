@@ -125,10 +125,19 @@ export default defineSchema({
           )
         ),
 
-        //Customization...
+        //Customization & Per-Event Pricing Tier
         coverImage: v.optional(v.string()),
         companyLogo: v.optional(v.string()),
         themeColor: v.optional(v.string()),
+        eventTier: v.optional(
+          v.union(
+            v.literal("free_launch"),
+            v.literal("starter"),
+            v.literal("professional"),
+            v.literal("business")
+          )
+        ),
+        eventPassId: v.optional(v.id("eventPasses")),
 
         //Timestamps
         createdAt: v.number(),
@@ -228,8 +237,18 @@ export default defineSchema({
         userId: v.id("users"),
 
         // Billing plan & amount details
-        plan: v.union(v.literal("free"), v.literal("pro")),
-        billingCycle: v.union(v.literal("monthly"), v.literal("yearly")),
+        plan: v.union(
+          v.literal("free"),
+          v.literal("pro"),
+          v.literal("starter"),
+          v.literal("professional"),
+          v.literal("business")
+        ),
+        billingCycle: v.union(
+          v.literal("monthly"),
+          v.literal("yearly"),
+          v.literal("per_event")
+        ),
         amount: v.number(),
         currency: v.string(), // e.g., "INR", "USD"
 
@@ -244,7 +263,7 @@ export default defineSchema({
 
         // Payment gateway / provider metadata
         paymentProvider: v.optional(v.string()), // e.g., "razorpay", "stripe", "manual"
-        paymentType: v.optional(v.string()),     // e.g., "subscription_monthly"
+        paymentType: v.optional(v.string()),     // e.g., "subscription_monthly", "per_event"
         paymentMethod: v.optional(v.string()),   // e.g., "card", "upi", "netbanking"
         providerOrderId: v.optional(v.string()),
         providerPaymentId: v.optional(v.string()),
@@ -312,6 +331,36 @@ export default defineSchema({
         summary: v.optional(v.string()),
     })
     .index("by_event_id", ["eventId"]),
+
+    // Verified One-Time Per-Event Payment Passes (Starter / Professional / Business)
+    eventPasses: defineTable({
+        userId: v.id("users"),
+        tier: v.union(
+            v.literal("starter"),
+            v.literal("professional"),
+            v.literal("business")
+        ),
+        amount: v.number(),
+        currency: v.string(),
+        razorpayOrderId: v.string(),
+        razorpayPaymentId: v.optional(v.string()),
+        status: v.union(
+            v.literal("created"),
+            v.literal("paid"),
+            v.literal("consumed"),
+            v.literal("failed"),
+            v.literal("refunded")
+        ),
+        consumedByEventId: v.optional(v.id("events")),
+        paidAt: v.optional(v.number()),
+        consumedAt: v.optional(v.number()),
+        createdAt: v.number(),
+        updatedAt: v.number(),
+    })
+    .index("by_user", ["userId"])
+    .index("by_order_id", ["razorpayOrderId"])
+    .index("by_payment_id", ["razorpayPaymentId"])
+    .index("by_user_status", ["userId", "status"]),
 
     // QR Scan & Gate Telemetry Logs (Event Intelligence)
     scanLogs: defineTable({
