@@ -214,8 +214,18 @@ vi.mock("@/components/BrandSymbol", () => ({
   default: () => <div data-testid="brand-symbol">Evenza</div>,
 }));
 vi.mock("@/components/UpgradeModal", () => ({
-  default: ({ isOpen, trigger }) =>
-    isOpen ? <div data-testid="upgrade-modal">Upgrade:{trigger}</div> : null,
+  default: ({ isOpen, trigger, onClose, onPassPurchased }) =>
+    isOpen ? (
+      <div data-testid="upgrade-modal">
+        Upgrade:{trigger}
+        <button type="button" onClick={() => onPassPurchased?.({ passId: "eventPasses_1" })}>
+          MockPurchasePass
+        </button>
+        <button type="button" onClick={onClose}>
+          MockCloseUpgrade
+        </button>
+      </div>
+    ) : null,
 }));
 vi.mock("@/components/CertificateModal", () => ({
   default: () => null,
@@ -284,10 +294,11 @@ async function clickElement(el) {
 
 async function changeInput(el, value) {
   await act(async () => {
-    const setter = Object.getOwnPropertyDescriptor(
-      window.HTMLInputElement.prototype,
-      "value"
-    ).set;
+    const proto =
+      el.tagName === "TEXTAREA"
+        ? window.HTMLTextAreaElement.prototype
+        : window.HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, "value").set;
     setter.call(el, value);
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));

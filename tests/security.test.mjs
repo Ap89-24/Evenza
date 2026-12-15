@@ -2230,3 +2230,348 @@ test("Entitlements helpers, Event Order error checks, and per-event order webhoo
   assert.equal(env.tables.eventPasses.find((p) => p._id === "eventPasses_consumed_799").status, "refunded");
   assert.equal(env.tables.events.find((e) => e._id === "events_1").eventTier, "free_launch");
 });
+
+// ---------------------------------------------------------------------------
+// 18. Deep Branch Coverage: eventOrders, mutations, webhooks & registrations
+// ---------------------------------------------------------------------------
+test("Deep security & branch checks across eventOrders, mutations, webhooks, and tier registrations", async () => {
+  const prevId = process.env.RAZORPAY_KEY_ID;
+  const prevPubId = process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
+  const prevSecret = process.env.RAZORPAY_KEY_SECRET;
+  process.env.RAZORPAY_WEBHOOK_SECRET = "whsec_test_deep";
+
+  const seed = baseFixture();
+  seed.events.push({
+    _id: "events_starter_reg",
+    title: "Starter Registration Cap",
+    organizerId: "users_alice",
+    eventTier: "starter",
+    capacity: 300,
+    registrationCount: 250, // At Starter 250 cap despite capacity: 300
+    ticketType: "free",
+    startDate: Date.now() + 86400000,
+    endDate: Date.now() + 90000000,
+  });
+  seed.eventPasses = [
+    {
+      _id: "pass_paid_1",
+      userId: "users_alice",
+      tier: "starter",
+      amount: 299,
+      currency: "INR",
+      razorpayOrderId: "order_paid_1",
+      razorpayPaymentId: "pay_paid_1",
+      status: "paid",
+      paidAt: Date.now() - 1000,
+      createdAt: Date.now() - 2000,
+      updatedAt: Date.now(),
+    },
+    {
+      _id: "pass_consumed_x",
+      userId: "users_alice",
+      tier: "professional",
+      amount: 799,
+      currency: "INR",
+      razorpayOrderId: "order_cons_x",
+      consumedByEventId: "events_1",
+      status: "consumed",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+    {
+      _id: "pass_refunded_x",
+      userId: "users_alice",
+      tier: "starter",
+      amount: 299,
+      currency: "INR",
+      razorpayOrderId: "order_ref_x",
+      status: "refunded",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+    {
+      _id: "pass_created_299",
+      userId: "users_alice",
+      tier: "starter",
+      amount: 299,
+      currency: "INR",
+      razorpayOrderId: "order_cr_299",
+      status: "created",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+  ];
+  seed.payments = [
+    {
+      _id: "pay_rec_1",
+      userId: "users_alice",
+      plan: "starter",
+      billingCycle: "per_event",
+      amount: 299,
+      currency: "INR",
+      status: "succeeded",
+      paymentProvider: "razorpay",
+      paymentType: "per_event",
+      providerPaymentId: "pay_paid_1",
+      providerOrderId: "order_paid_1",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+    {
+      _id: "pay_rec_bob",
+      userId: "users_bob",
+      plan: "starter",
+      billingCycle: "per_event",
+      amount: 299,
+      currency: "INR",
+      status: "refunded",
+      paymentProvider: "razorpay",
+      paymentType: "per_event",
+      providerPaymentId: "pay_bob_x",
+      providerOrderId: "order_other_bob",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+  ];
+
+  const env = createMemoryConvexEnv(seed);
+  const aliceCtx = env.makeCtx({ tokenIdentifier: "https://issuer.test|alice_sub" });
+  const unauthCtx = env.makeCtx(null);
+  const newUserCtx = env.makeCtx({
+    tokenIdentifier: "https://issuer.test|brand_new_sub",
+    email: "newbie@example.com",
+    name: "Newbie User",
+  });
+
+  // Missing Razorpay env fails cleanly
+  delete process.env.RAZORPAY_KEY_ID;
+  delete process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
+  delete process.env.RAZORPAY_KEY_SECRET;
+  await assert.rejects(
+    () => paymentEventOrders.createEventPassOrder._handler(aliceCtx, { tier: "starter" }),
+    /credentials are not configured/
+  );
+
+  process.env.RAZORPAY_KEY_ID = "rzp_test_deep";
+  process.env.RAZORPAY_KEY_SECRET = "rzp_secret_deep";
+
+  // Auto-provision user in createEventPassOrder when user does not exist yet
+  globalThis.__TEST_MOCKS__.razorpay = {
+    orders: {
+      create: async () => ({ id: "order_newbie_1", amount: 29900, currency: "INR" }),
+      fetch: async () => ({ id: "order_cr_299", amount: 29900, currency: "INR", status: "paid" }),
+    },
+    payments: {
+      fetch: async () => ({ id: "pay_ok", status: "captured", amount: 29900, currency: "INR" }),
+    },
+  };
+  const newbieOrder = await paymentEventOrders.createEventPassOrder._handler(newUserCtx, {
+    tier: "starter",
+  });
+  assert.equal(newbieOrder.orderId, "order_newbie_1");
+
+  // Razorpay orders.create missing .id rejects
+  globalThis.__TEST_MOCKS__.razorpay.orders.create = async () => ({});
+  await assert.rejects(
+    () => paymentEventOrders.createEventPassOrder._handler(aliceCtx, { tier: "starter" }),
+    /Failed to create payment order/
+  );
+
+  // verifyEventPassPayment guards: unauth, consumed, refunded, idempotent alreadyVerified, replay conflicts
+  await assert.rejects(
+    () =>
+      paymentEventOrders.verifyEventPassPayment._handler(unauthCtx, {
+        razorpayOrderId: "order_paid_1",
+        razorpayPaymentId: "pay_1",
+        razorpaySignature: "abc",
+      }),
+    /Authentication required/
+  );
+  await assert.rejects(
+    () =>
+      paymentEventOrders.verifyEventPassPayment._handler(aliceCtx, {
+        razorpayOrderId: "order_cons_x",
+        razorpayPaymentId: "pay_1",
+        razorpaySignature: "abc",
+      }),
+    /already been used/
+  );
+  await assert.rejects(
+    () =>
+      paymentEventOrders.verifyEventPassPayment._handler(aliceCtx, {
+        razorpayOrderId: "order_ref_x",
+        razorpayPaymentId: "pay_1",
+        razorpaySignature: "abc",
+      }),
+    /cannot be activated/
+  );
+
+  // Already verified idempotent replay returns early without external API calls
+  const replay = await paymentEventOrders.verifyEventPassPayment._handler(aliceCtx, {
+    razorpayOrderId: "order_paid_1",
+    razorpayPaymentId: "pay_paid_1",
+    razorpaySignature: "ignored_for_idempotent_replay",
+  });
+  assert.equal(replay.alreadyVerified, true);
+
+  // Cross-user existingPayment ID rejected
+  await assert.rejects(
+    () =>
+      paymentEventOrders.verifyEventPassPayment._handler(aliceCtx, {
+        razorpayOrderId: "order_cr_299",
+        razorpayPaymentId: "pay_bob_x",
+        razorpaySignature: "sig",
+      }),
+    /belongs to another account/
+  );
+
+  // Order ownership note mismatch + refund_status + payment currency/amount/order_id mismatches
+  const validSig = crypto
+    .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
+    .update("order_cr_299|pay_mismatch_x")
+    .digest("hex");
+
+  globalThis.__TEST_MOCKS__.razorpay = {
+    orders: {
+      fetch: async () => ({
+        id: "order_cr_299",
+        amount: 29900,
+        currency: "INR",
+        notes: { userId: "users_bob" },
+      }),
+    },
+    payments: { fetch: async () => ({}) },
+  };
+  await assert.rejects(
+    () =>
+      paymentEventOrders.verifyEventPassPayment._handler(aliceCtx, {
+        razorpayOrderId: "order_cr_299",
+        razorpayPaymentId: "pay_mismatch_x",
+        razorpaySignature: validSig,
+      }),
+    /Order ownership mismatch/
+  );
+
+  globalThis.__TEST_MOCKS__.razorpay = {
+    orders: { fetch: async () => ({ id: "order_cr_299", amount: 29900, currency: "INR" }) },
+    payments: {
+      fetch: async () => ({
+        id: "pay_mismatch_x",
+        status: "captured",
+        amount: 29900,
+        currency: "INR",
+        refund_status: "full",
+      }),
+    },
+  };
+  await assert.rejects(
+    () =>
+      paymentEventOrders.verifyEventPassPayment._handler(aliceCtx, {
+        razorpayOrderId: "order_cr_299",
+        razorpayPaymentId: "pay_mismatch_x",
+        razorpaySignature: validSig,
+      }),
+    /Refunded payments cannot activate/
+  );
+
+  globalThis.__TEST_MOCKS__.razorpay.payments.fetch = async () => ({
+    id: "pay_mismatch_x",
+    status: "captured",
+    amount: 29900,
+    currency: "USD",
+  });
+  await assert.rejects(
+    () =>
+      paymentEventOrders.verifyEventPassPayment._handler(aliceCtx, {
+        razorpayOrderId: "order_cr_299",
+        razorpayPaymentId: "pay_mismatch_x",
+        razorpaySignature: validSig,
+      }),
+    /Invalid payment currency/
+  );
+
+  globalThis.__TEST_MOCKS__.razorpay.payments.fetch = async () => ({
+    id: "pay_mismatch_x",
+    status: "captured",
+    amount: 100,
+    currency: "INR",
+  });
+  await assert.rejects(
+    () =>
+      paymentEventOrders.verifyEventPassPayment._handler(aliceCtx, {
+        razorpayOrderId: "order_cr_299",
+        razorpayPaymentId: "pay_mismatch_x",
+        razorpaySignature: validSig,
+      }),
+    /Payment amount does not match/
+  );
+
+  globalThis.__TEST_MOCKS__.razorpay.payments.fetch = async () => ({
+    id: "pay_mismatch_x",
+    status: "captured",
+    amount: 29900,
+    currency: "INR",
+    order_id: "order_different",
+  });
+  await assert.rejects(
+    () =>
+      paymentEventOrders.verifyEventPassPayment._handler(aliceCtx, {
+        razorpayOrderId: "order_cr_299",
+        razorpayPaymentId: "pay_mismatch_x",
+        razorpaySignature: validSig,
+      }),
+    /does not belong to the expected Razorpay order/
+  );
+
+  // Mutations coverage: unauthenticated passes, duplicate save, markEventPassPaid guards, revoke missing
+  assert.deepEqual(await paymentMutations.getAvailableEventPasses._handler(unauthCtx, {}), []);
+  const dupId = await paymentMutations.saveNewEventPassOrder._handler(aliceCtx, {
+    userId: "users_alice",
+    tier: "starter",
+    amount: 299,
+    currency: "INR",
+    razorpayOrderId: "order_cr_299",
+  });
+  assert.equal(dupId, "pass_created_299");
+  await assert.rejects(
+    () => paymentMutations.markEventPassPaid._handler(aliceCtx, { passId: "pass_consumed_x", razorpayPaymentId: "p" }),
+    /already been consumed/
+  );
+  await assert.rejects(
+    () => paymentMutations.markEventPassPaid._handler(aliceCtx, { passId: "pass_refunded_x", razorpayPaymentId: "p" }),
+    /Refunded event pass/
+  );
+  const notFoundRevoke = await paymentMutations.revokeEventPassByOrderIdInternal._handler(aliceCtx, {
+    razorpayOrderId: "order_nonexistent",
+  });
+  assert.equal(notFoundRevoke.success, false);
+
+  // Webhook ignore branches: payment.captured missing id / unknown order; order.paid missing / unknown order
+  for (const [eid, evt, payload] of [
+    ["evt_ign_1", "payment.captured", { payment: { entity: {} } }],
+    ["evt_ign_2", "payment.captured", { payment: { entity: { id: "px1", order_id: "ord_unknown" } } }],
+    ["evt_ign_3", "payment.captured", { payment: { entity: { id: "px2" } } }],
+    ["evt_ign_4", "order.paid", {}],
+    ["evt_ign_5", "order.paid", { order: { entity: { id: "ord_unknown" } } }],
+  ]) {
+    const raw = JSON.stringify({ id: eid, event: evt, payload });
+    const sig = crypto.createHmac("sha256", process.env.RAZORPAY_WEBHOOK_SECRET).update(raw).digest("hex");
+    const r = await paymentWebhooks.processWebhookEvent._handler(aliceCtx, { rawBody: raw, signature: sig });
+    assert.ok(r.status.startsWith("ignored_"));
+  }
+
+  // Registrations tier cap enforced cleanly on Starter (max 250 despite event.capacity 300)
+  await assert.rejects(
+    () =>
+      registrations.registerForEvent._handler(aliceCtx, {
+        eventId: "events_starter_reg",
+        attendeeName: "Late Guest",
+        attendeeEmail: "late@example.com",
+      }),
+    /250 attendees/
+  );
+
+  process.env.RAZORPAY_KEY_ID = prevId;
+  process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID = prevPubId;
+  process.env.RAZORPAY_KEY_SECRET = prevSecret;
+});

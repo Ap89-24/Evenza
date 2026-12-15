@@ -118,6 +118,24 @@ vi.mock("@/components/ui/dialog", () => ({
   DialogDescription: ({ children }) => <p>{children}</p>,
 }));
 
+vi.mock("@/components/ui/popover", () => ({
+  Popover: ({ children }) => <div>{children}</div>,
+  PopoverTrigger: ({ children }) => <>{children}</>,
+  PopoverContent: ({ children }) => <div>{children}</div>,
+}));
+
+vi.mock("@/components/ui/calendar", () => ({
+  Calendar: () => <div data-testid="calendar" />,
+}));
+
+vi.mock("@/components/ui/select", () => ({
+  Select: ({ children }) => <div>{children}</div>,
+  SelectTrigger: ({ children, className }) => <div className={className}>{children}</div>,
+  SelectValue: ({ placeholder }) => <span>{placeholder}</span>,
+  SelectContent: ({ children }) => <div>{children}</div>,
+  SelectItem: ({ value, children }) => <div data-value={value}>{children}</div>,
+}));
+
 vi.mock("@/components/CheckoutConsentCheckbox", () => ({
   default: ({ id, checked, onChange }) => (
     <label htmlFor={id}>
@@ -144,6 +162,36 @@ vi.mock("@/components/Pagination", () => ({
   default: () => null,
 }));
 
+vi.mock("@/components/UnsplashImagePicker", () => ({
+  UnsplashImagePicker: () => null,
+}));
+
+vi.mock("@/app/(main)/create-event/_components/AiEventGenerator", () => ({
+  AiEventGenerator: ({ onEventGenerated }) => (
+    <button
+      type="button"
+      onClick={() =>
+        onEventGenerated({
+          title: "Full Coverage Event 2026",
+          description: "A long valid description for creating an event cleanly in Vitest.",
+          category: "tech",
+          suggestedCapacity: 40,
+          suggestedTicketType: "free",
+          locationType: "physical",
+          state: "Uttar Pradesh",
+          city: "Noida",
+          suggestedStartDate: "2027-05-01",
+          suggestedEndDate: "2027-05-01",
+          suggestedStartTime: "10:00",
+          suggestedEndTime: "18:00",
+        })
+      }
+    >
+      FillEventAI
+    </button>
+  ),
+}));
+
 vi.mock("sonner", () => ({
   toast: {
     success: (m) => state.toastSuccesses.push(String(m)),
@@ -158,6 +206,7 @@ import UpgradeModal from "@/components/UpgradeModal";
 import ProFeatureLock from "@/components/ProFeatureLock";
 import BillingPage from "@/app/(main)/billing/page";
 import MyEventPage from "@/app/(main)/my-events/page";
+import CreateEvent from "@/app/(main)/create-event/page";
 
 let container = null;
 let root = null;
@@ -462,5 +511,140 @@ describe("4-Tier Pricing UI, UpgradeModal, Billing, and My Events", () => {
     });
     expect(state.toastErrors.some((e) => e.includes("Card declined"))).toBe(true);
     expect(state.toastInfos.some((m) => m.includes("cancelled"))).toBe(true);
+  });
+
+  test("BillingPage supports Legacy Pro cancellation, Starter 1-member limit, member removal, and modal open", async () => {
+    // 1. Starter-only account (exhausted Free Launch, holding a Starter pass) -> 1 member max, open UpgradeModal
+    state.currentUser = {
+      _id: "users_me",
+      name: "Aman Starter",
+      email: "aman@example.com",
+      plan: "free",
+      freeEventsCreated: 2,
+      teamMembers: [{ email: "helper@example.com", name: "Helper", addedAt: Date.now() }],
+    };
+    state.availablePasses = [
+      { _id: "pass_starter_only", tier: "starter", amount: 29900, currency: "INR", status: "paid" },
+    ];
+    state.myEvents = [
+      { _id: "e_s", title: "Starter Event", eventTier: "starter", startDate: Date.now() + 86400000 },
+    ];
+
+    await renderEl(<BillingPage />);
+    expect(container.textContent).toContain("1 / 1 Members");
+    expect(container.textContent).toContain("Ready: Starter Pass");
+
+    const buyPassBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("Buy Event Pass")
+    );
+    await clickEl(buyPassBtn);
+    expect(container.textContent).toContain("Choose Your Event Plan");
+
+    // Remove team member
+    const trashBtn = container.querySelector("button svg.lucide-trash-2")?.closest("button");
+    if (trashBtn) {
+      await clickEl(trashBtn);
+      expect(getMutationMock("users:removeTeamMember")).toHaveBeenCalledWith({
+        email: "helper@example.com",
+      });
+    }
+
+    // 2. Legacy Pro with active subscription cancellation
+    state.currentUser = {
+      _id: "users_me",
+      name: "Aman Pro",
+      email: "aman@example.com",
+      plan: "pro",
+      subscriptionStatus: "active",
+      teamMembers: [],
+    };
+    state.activeSubscription = {
+      razorpaySubscriptionId: "sub_legacy_123",
+      currentPeriodEnd: Date.now() + 86400000,
+    };
+    const prevConfirm = window.confirm;
+    window.confirm = () => true;
+    const cancelMock = getActionMock("payments/subscriptions:cancelProSubscription");
+    cancelMock.mockResolvedValueOnce({ message: "Cancelled cleanly" });
+
+    act(() => root.unmount());
+    container.remove();
+    await renderEl(<BillingPage />);
+    expect(container.textContent).toContain("sub_legacy_123");
+
+    const cancelBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("Cancel Subscription")
+    );
+    await clickEl(cancelBtn);
+    expect(cancelMock).toHaveBeenCalledWith({
+      razorpaySubscriptionId: "sub_legacy_123",
+      cancelImmediately: true,
+    });
+    window.confirm = prevConfirm;
+  });
+
+  test("CreateEvent enforces Free Launch vs Starter pass capacity guards and submits createEvent cleanly", async () => {
+    state.currentUser = {
+      _id: "users_me",
+      name: "Aman Organizer",
+      email: "aman@example.com",
+      plan: "free",
+      freeEventsCreated: 0,
+      teamMembers: [],
+    };
+    state.availablePasses = [
+      { _id: "pass_starter_cov", tier: "starter", amount: 29900, currency: "INR", status: "paid" },
+    ];
+
+    await renderEl(<CreateEvent />);
+
+    // Populate valid Zod fields in 1 click via mocked AiEventGenerator
+    const fillBtn = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent === "FillEventAI"
+    );
+    await clickEl(fillBtn);
+
+    // Switch to Starter Pass and back to Free Launch, then submit valid Free Launch event
+    const starterPill = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("Starter Pass")
+    );
+    const freeLaunchBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent.includes("Free Launch (₹0)")
+    );
+    await clickEl(starterPill);
+    await clickEl(freeLaunchBtn);
+
+    // Triggering FillEventAI sets all fields reliably after state settles; re-verify Free Launch over-capacity
+    const capInput = container.querySelector('input[placeholder="Ex: 100"]');
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        "value"
+      ).set;
+      setter.call(capInput, "200");
+      capInput.dispatchEvent(new Event("input", { bubbles: true }));
+      capInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const form = container.querySelector("form");
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(state.toastErrors.some((e) => e.includes("50 attendees"))).toBe(true);
+
+    // Selecting Starter Pass (250 capacity) submits cleanly with eventTier & eventPassId!
+    await clickEl(starterPill);
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(getMutationMock("events:createEvent")).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Full Coverage Event 2026",
+        eventTier: "starter",
+        eventPassId: "pass_starter_cov",
+        capacity: 200,
+      })
+    );
   });
 });
